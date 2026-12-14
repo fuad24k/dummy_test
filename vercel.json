@@ -1,0 +1,5 @@
+{
+  "rewrites": [
+    { "source": "/al_fuad_resume.pdf", "destination": "https://next-js-developer-portfolio-starter-code-crewghy6o-fuad24k.vercel.app/al_fuad_resume.pdf" }
+  ]
+}

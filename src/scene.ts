@@ -6,9 +6,11 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import type { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { JETS, type JetSpec } from "./jets";
 import { applyDetail, makeDecals } from "./detail";
-import { Terrain } from "./terrain";
+import { Terrain, groundY } from "./terrain";
+import { makeHeatPass, MAX_PLUMES } from "./heat";
 import type { Pose } from "./pose";
 
 /** Page ink, converted to the linear working space the composer clears in. */
@@ -25,23 +27,49 @@ const burnVert = /* glsl */ `
 const burnFrag = /* glsl */ `
   uniform float uTime; uniform float uBurn; uniform float uSeed;
   varying vec2 vUv;
-  float hash(float n){ return fract(sin(n)*43758.5453); }
+  float h1(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float vn(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h1(i), h1(i + vec2(1, 0)), u.x), mix(h1(i + vec2(0, 1)), h1(i + vec2(1, 1)), u.x), u.y); }
   void main(){
-    // vUv.y: 1 at the nozzle, 0 at the tip of the plume
-    float y = vUv.y;
-    float core = smoothstep(0.0, 1.0, y);
-    float flick = 0.85 + 0.15 * hash(floor(uTime*30.0) + uSeed);
-    // shock diamonds
-    float d = 0.55 + 0.45 * cos((1.0 - y) * 34.0 - uTime * 6.0);
-    float edge = 1.0 - abs(vUv.x - 0.5) * 2.0;
-    edge = pow(max(edge, 0.0), 1.6);
-    vec3 blue = vec3(0.30, 0.42, 1.0);
-    vec3 white = vec3(0.92, 0.95, 1.0);
-    vec3 col = mix(blue, white, pow(core, 3.0) * edge);
-    float a = core * edge * flick * mix(0.75, 1.0, d) * uBurn;
-    gl_FragColor = vec4(col * a * 2.2, a);
+    // vUv.y: 1 at the nozzle, 0 at the far end of the plume. A real engine at cruise shows a hot ring at the exit
+    // and a short, nearly clear plume; only the root carries colour.
+    float s = 1.0 - vUv.y;                       // 0 at the nozzle, 1 at the end
+    float x = abs(vUv.x - 0.5) * 2.0;            // 0 on the axis, 1 at the edge
+    float width = mix(0.55, 1.0, smoothstep(0.0, 0.6, s));
+    float body = pow(1.0 - smoothstep(0.0, width, x), 1.6);
+    float turb = vn(vec2(vUv.x * 6.0, s * 9.0 - uTime * 7.0 + uSeed)) * 0.6 + vn(vec2(vUv.x * 13.0, s * 21.0 - uTime * 13.0)) * 0.4;
+    float fall = exp(-s * 5.5) * smoothstep(1.0, 0.6, s);
+    // hot root: orange to white, only in the first few per cent
+    float root = exp(-s * 30.0) * (1.0 - smoothstep(0.2, 0.6, x)) * 0.8;
+    vec3 hot = mix(vec3(1.0, 0.42, 0.12), vec3(1.0, 0.86, 0.66), exp(-s * 60.0));
+    // the plume itself: a faint warm-to-neutral haze that breaks up as it cools
+    vec3 haze = mix(vec3(1.0, 0.62, 0.36), vec3(0.75, 0.78, 0.85), smoothstep(0.02, 0.35, s));
+    float a = body * fall * (0.05 + 0.12 * turb) * uBurn;
+    vec3 col = haze * a + hot * root * (1.6 + 0.6 * turb) * uBurn;
+    float alpha = clamp(a + root * uBurn, 0.0, 1.0);
+    gl_FragColor = vec4(col, alpha);
   }
 `;
+
+/** The engine exit seen end-on: a thin glowing ring with a dark centre, the look of a nozzle that is running hot. */
+function makeRingTexture() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d")!;
+  const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grd.addColorStop(0, "rgba(255,190,120,0.55)");
+  grd.addColorStop(0.32, "rgba(255,150,70,0.7)");
+  grd.addColorStop(0.46, "rgba(255,226,180,1)");
+  grd.addColorStop(0.56, "rgba(255,120,40,0.55)");
+  grd.addColorStop(0.8, "rgba(255,90,30,0.08)");
+  grd.addColorStop(1, "rgba(255,80,20,0)");
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+let ringTex: THREE.Texture | null = null;
 
 export class Jet {
   spec: JetSpec;
@@ -49,11 +77,13 @@ export class Jet {
   body = new THREE.Group();
   edgeLines: THREE.LineSegments[] = [];
   plumes: THREE.Mesh[] = [];
-  glows: THREE.Sprite[] = [];
+  glows: THREE.Mesh[] = [];
   burnMats: THREE.ShaderMaterial[] = [];
   edgeMat = new THREE.LineBasicMaterial({ color: 0xcfe9ff, transparent: true, opacity: 0, depthWrite: false });
   length = 1;
   ready = false;
+  /** nozzle exits in the jet frame (metres) */
+  exits: THREE.Vector3[] = [];
 
   constructor(spec: JetSpec, glowTex: THREE.Texture) {
     this.spec = spec;
@@ -65,7 +95,9 @@ export class Jet {
         fragmentShader: burnFrag,
         transparent: true,
         depthWrite: false,
-        blending: THREE.AdditiveBlending,
+        blending: THREE.CustomBlending,
+        blendSrc: THREE.OneFactor,
+        blendDst: THREE.OneMinusSrcAlphaFactor,
         side: THREE.DoubleSide,
       });
       // Two crossed quads make a plume that reads from above and from the side.
@@ -80,7 +112,13 @@ export class Jet {
       this.plumes.push(plume);
       this.burnMats.push(mat);
       this.group.add(plume);
-      const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0x6f8cff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+      ringTex ??= makeRingTexture();
+      void glowTex;
+      // the hot ring sits in the nozzle exit, facing aft: seen from behind it glows, from above or the side it is edge-on
+      const glow = new THREE.Mesh(
+        new THREE.PlaneGeometry(1, 1),
+        new THREE.MeshBasicMaterial({ map: ringTex, color: 0xffffff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide })
+      );
       this.glows.push(glow);
       this.group.add(glow);
     }
@@ -161,7 +199,8 @@ export class Jet {
     s.nozzles.forEach(([x, y], i) => {
       const p = this.plumes[i];
       p.position.set(x, y, halfL * s.nozzleZ);
-      this.glows[i].position.set(x, y, halfL * s.nozzleZ + 0.2);
+      this.glows[i].position.set(x, y, halfL * s.nozzleZ + 0.05);
+      this.exits[i] = new THREE.Vector3(x, y, halfL * s.nozzleZ);
     });
     this.ready = true;
   }
@@ -172,15 +211,16 @@ export class Jet {
       m.uniforms.uTime.value = time;
       m.uniforms.uBurn.value = burn;
     });
-    const len = s.plume * (0.65 + 0.35 * burn);
+    // a short plume: about two engine lengths, a little longer at full power
+    const len = s.plume * (0.5 + 0.25 * burn);
     this.plumes.forEach((p) => {
-      p.scale.set(s.plumeWidth, 1, len);
+      p.scale.set(s.plumeWidth * 1.15, 1, len);
       p.visible = burn > 0.01;
     });
-    this.glows.forEach((g) => {
-      const k = s.plumeWidth * 3.2 * (0.6 + 0.4 * burn);
+    this.glows.forEach((g, i) => {
+      const k = s.plumeWidth * (0.95 + 0.1 * burn) * (1 + 0.04 * Math.sin(time * 23 + i * 2.1));
       g.scale.set(k, k, k);
-      (g.material as THREE.SpriteMaterial).opacity = burn * 0.9;
+      (g.material as THREE.MeshBasicMaterial).opacity = 0.35 + 0.5 * burn;
       g.visible = burn > 0.01;
     });
     this.edgeMat.opacity = blueprint * 0.55;
@@ -304,7 +344,10 @@ export class Stage {
   grid = new THREE.Group();
   gridMat: THREE.ShaderMaterial;
   zoneObjs: { zone: Zone; line: THREE.LineLoop; fill: THREE.Mesh; node: THREE.Sprite; mat: THREE.LineBasicMaterial; fillMat: THREE.MeshBasicMaterial; dots: THREE.Sprite[] }[] = [];
-  arcs: { mesh: THREE.Line; mat: THREE.ShaderMaterial; beat: number }[] = [];
+  arcs: { mesh: THREE.Line; mat: THREE.ShaderMaterial; beat: number; a: [number, number]; b: [number, number]; lift: number }[] = [];
+  heat: ShaderPass;
+  /** where each jet actually is: it follows its pose with a little lag, so the formation flexes like real aircraft */
+  private follow: { p: THREE.Vector3; r: THREE.Vector3; yawRate: number; init: boolean }[] = [];
   glowTex: THREE.Texture;
   clock = new THREE.Clock();
   pose: Pose | null = null;
@@ -370,9 +413,6 @@ export class Stage {
       vertexShader: cloudVert, fragmentShader: gridFrag, transparent: true, depthWrite: false,
       extensions: { derivatives: true } as never,
     });
-    const plane = new THREE.Mesh(new THREE.PlaneGeometry(1400, 1400, 1, 1), this.gridMat);
-    plane.rotation.x = -Math.PI / 2;
-    this.grid.add(plane);
     ZONES.forEach((zone, i) => {
       const pts = blob(zone.r, i * 1.7 + 0.4);
       const geo = new THREE.BufferGeometry().setFromPoints(pts.map((p) => new THREE.Vector3(p.x, 0.2, p.y)));
@@ -387,7 +427,7 @@ export class Stage {
       const node = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.glowTex, color, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0 }));
       node.position.set(zone.x, 1.5, zone.z);
       node.scale.setScalar(zone.r * 0.9);
-      this.grid.add(line, fill, node);
+      this.grid.add(node);
       const dots: THREE.Sprite[] = [];
       const spots: [number, number][] = zone.kind === "core" ? [] : zone.members?.length ? memberSpots(zone) : [[zone.x, zone.z]];
       if (zone.members?.length) {
@@ -415,14 +455,18 @@ export class Stage {
           vertexShader: arcVert, fragmentShader: arcFrag, transparent: true, depthWrite: false,
         });
         const mesh = new THREE.Line(g, am);
+        mesh.frustumCulled = false;
         this.grid.add(mesh);
-        this.arcs.push({ mesh, mat: am, beat: zone.beat });
+        this.arcs.push({ mesh, mat: am, beat: zone.beat, a: [0, 0], b: [mx, mz], lift: 0.3 + 0.08 * (k % 3) });
       });
-    });    this.grid.position.y = -4000;
+    });
     this.scene.add(this.grid);
+    this.terrain.setZones(ZONES.map((z, i) => ({ x: z.x, z: z.z, r: z.r, seed: i * 1.7 + 0.4, beat: z.beat, kind: z.kind })));
 
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.heat = makeHeatPass();
+    this.composer.addPass(this.heat);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.85, 0.55, 0.82);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
@@ -504,71 +548,135 @@ export class Stage {
     return { x: (v.x * 0.5 + 0.5) * this.w, y: (-v.y * 0.5 + 0.5) * this.h, behind: v.z > 1 };
   }
 
+  /** World height of the ground under a world point, as the terrain is right now. */
+  groundAt(x: number, z: number) {
+    return groundY(x + this.terrain.offset.x, z + this.terrain.offset.y);
+  }
+
   apply(p: Pose) {
     this.pose = p;
     const t = this.clock.getElapsedTime();
-    const inGrid = p.grid > 0.5;
+    const net = p.grid;
     const cam = this.camera;
     cam.fov = p.fov;
     cam.up.set(p.up[0], p.up[1], p.up[2]).normalize();
-    if (inGrid) {
-      cam.position.set(p.gcam[0], p.gcam[1] + this.grid.position.y, p.gcam[2]);
-      const look = new THREE.Vector3(p.glook[0], p.glook[1] + this.grid.position.y, p.glook[2]);
-      cam.up.set(0, 1, 0);
-      cam.lookAt(look);
-      this.gridMat.uniforms.uFocus.value.set(p.glook[0], 0, p.glook[2]);
-    } else {
-      cam.position.set(p.cam[0], p.cam[1], p.cam[2]);
-      cam.lookAt(p.look[0], p.look[1], p.look[2]);
-    }
+    cam.position.set(p.cam[0], p.cam[1], p.cam[2]);
+    cam.lookAt(p.look[0], p.look[1], p.look[2]);
     cam.updateProjectionMatrix();
+
+    const dt = this.live ? Math.min(Math.max(t - this.lastT, 0), 0.05) : 0;
+    this.lastT = t;
 
     this.jets.forEach((j, i) => {
       const jp = p.jets[i];
-      // gentle life: each jet breathes on its own phase
-      const bob = Math.sin(t * 0.9 + i * 1.7) * 0.25 * p.life;
-      const sway = Math.sin(t * 0.6 + i * 2.1) * 0.012 * p.life;
-      j.group.position.set(jp.p[0], jp.p[1] + bob, jp.p[2]);
-      j.group.rotation.set(jp.r[0], jp.r[1], jp.r[2] + sway, "YXZ");
-      j.group.visible = jp.v > 0.01 && !inGrid;
+      let f = this.follow[i];
+      if (!f) f = this.follow[i] = { p: new THREE.Vector3(), r: new THREE.Vector3(), yawRate: 0, init: false };
+      // Follow the pose with a short lag; wingmen lag a touch more than the lead, so turns ripple through the
+      // formation instead of moving it as one rigid block. Stills and the first frame snap.
+      const lag = 7.5 / (1 + 0.22 * i);
+      const k = !this.live || !f.init ? 1 : 1 - Math.exp(-dt * lag);
+      const prevYaw = f.r.y;
+      f.p.lerp(new THREE.Vector3(jp.p[0], jp.p[1], jp.p[2]), k);
+      f.r.x += (jp.r[0] - f.r.x) * k;
+      f.r.y += (jp.r[1] - f.r.y) * k;
+      f.r.z += (jp.r[2] - f.r.z) * k;
+      const rate = dt > 0 && f.init ? (f.r.y - prevYaw) / dt : 0;
+      f.yawRate += (rate - f.yawRate) * (dt > 0 ? 1 - Math.exp(-dt * 4) : 1);
+      f.init = true;
+      // Aircraft bank into a turn: roll follows the rate of turn (positive yaw is a left turn, left wing down).
+      const bank = Math.max(-0.45, Math.min(0.45, f.yawRate * 0.55));
+      // Life: small independent drifts on two frequencies each, steadier on the lead.
+      const L = p.life * (i === 0 ? 0.6 : 1);
+      const ph = i * 1.9;
+      const bob = (Math.sin(t * 0.83 + ph) * 0.28 + Math.sin(t * 1.91 + ph * 1.3) * 0.1) * L;
+      const side = (Math.sin(t * 0.47 + ph * 0.7) * 0.35 + Math.sin(t * 1.23 + ph) * 0.08) * L;
+      const fore = Math.sin(t * 0.31 + ph * 1.7) * 0.5 * L;
+      const roll = (Math.sin(t * 0.61 + ph) * 0.018 + Math.sin(t * 1.7 + ph * 0.6) * 0.006) * L;
+      const pitch = Math.sin(t * 0.73 + ph * 1.1) * 0.006 * L;
+      const c = Math.cos(f.r.y), sn = Math.sin(f.r.y);
+      j.group.position.set(f.p.x + side * c + fore * sn, f.p.y + bob, f.p.z - side * sn + fore * c);
+      j.group.rotation.set(f.r.x + pitch, f.r.y, f.r.z + roll + bank, "YXZ");
+      j.group.visible = jp.v > 0.01;
       j.update(t, p.burn, p.blueprint);
     });
 
     // fly: slide the ground under the formation along the lead's heading
-    const dt = this.live ? Math.min(Math.max(t - this.lastT, 0), 0.05) : 0;
-    this.lastT = t;
-    this.terrain.fly(dt, p.jets[0].r[1], 22 + 46 * p.speed);
-    this.terrain.set(t, inGrid || !this.live ? (this.live ? 0 : this.stillGround) : 1);
+    this.terrain.fly(dt, p.jets[0].r[1], (22 + 46 * p.speed) * p.drift);
+    this.terrain.set(t, this.live ? 1 : this.stillGround);
+    this.terrain.setNet(net, p.zones0, p.zones1, p.glook[0], p.glook[2]);
     this.cloudMat.uniforms.uTime.value = t;
     this.cloudMat.uniforms.uOpacity.value = p.cloud;
     this.cloudMat.uniforms.uSpeed.value = 0.03 + p.speed * 0.12;
-    this.cloud.visible = p.cloud > 0.01 && !inGrid;
+    this.cloud.visible = p.cloud > 0.01;
 
     const sm = this.scan.material as THREE.MeshBasicMaterial;
     sm.opacity = p.scan > 0 && p.scan < 1 ? 0.9 : 0;
     this.scan.position.z = -18 + 36 * p.scan;
-    this.scan.visible = sm.opacity > 0 && !inGrid;
+    this.scan.visible = sm.opacity > 0;
 
-    // grid world
-    this.grid.visible = inGrid;
-    this.zoneObjs.forEach(({ zone, mat, fillMat, node, dots }) => {
-      const on = zone.beat === 0 ? p.zones0 : p.zones1;
-      mat.opacity = 0.85 * on;
-      fillMat.opacity = 0.05 * on;
-      const pulse = 1 + 0.12 * Math.sin(t * 2.4 + zone.x);
-      node.scale.setScalar(zone.r * (dots.length ? 0.45 : 0.85) * pulse);
-      (node.material as THREE.SpriteMaterial).opacity = on * (dots.length ? 0.5 : 1);
-      dots.forEach((d, k) => {
-        d.scale.setScalar(6.5 * (1 + 0.18 * Math.sin(t * 3.1 + k * 1.7 + zone.z)));
-        (d.material as THREE.SpriteMaterial).opacity = on;
+    // the network, drawn on the ground under the formation
+    this.grid.visible = net > 0.01;
+    if (this.grid.visible) {
+      this.zoneObjs.forEach(({ zone, node, dots }) => {
+        const on = (zone.beat === 0 ? p.zones0 : p.zones1) * net;
+        const pulse = 1 + 0.12 * Math.sin(t * 2.4 + zone.x);
+        node.position.set(zone.x, this.groundAt(zone.x, zone.z) + 6, zone.z);
+        node.scale.setScalar(zone.r * (dots.length ? 0.45 : 0.85) * pulse);
+        (node.material as THREE.SpriteMaterial).opacity = on * (dots.length ? 0.5 : 1);
+        dots.forEach((d, k) => {
+          d.position.y = this.groundAt(d.position.x, d.position.z) + 6;
+          d.scale.setScalar(6.5 * (1 + 0.18 * Math.sin(t * 3.1 + k * 1.7 + zone.z)));
+          (d.material as THREE.SpriteMaterial).opacity = on;
+        });
       });
-    });
-    this.arcs.forEach((a) => {
-      a.mat.uniforms.uProg.value = a.beat === 0 ? p.arcs0 : p.arcs1;
-      a.mat.uniforms.uTime.value = t;
-    });
+      this.arcs.forEach((arc) => {
+        const prog = (arc.beat === 0 ? p.arcs0 : p.arcs1) * (net > 0.5 ? 1 : net * 2);
+        arc.mat.uniforms.uProg.value = prog;
+        arc.mat.uniforms.uTime.value = t;
+        arc.mesh.visible = prog > 0.001;
+        if (!arc.mesh.visible) return;
+        const pos = arc.mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+        const [ax, az] = arc.a, [bx, bz] = arc.b;
+        const ha = this.groundAt(ax, az) + 4, hb = this.groundAt(bx, bz) + 4;
+        const dist = Math.hypot(bx - ax, bz - az);
+        const peak = dist * arc.lift + 30;
+        const n = pos.count;
+        for (let q = 0; q < n; q++) {
+          const u = q / (n - 1);
+          pos.setXYZ(q, ax + (bx - ax) * u, ha + (hb - ha) * u + peak * 4 * u * (1 - u), az + (bz - az) * u);
+        }
+        pos.needsUpdate = true;
+      });
+    }
 
-    this.bloom.strength = 0.55 + p.burn * 0.5;
+    this.updateHeat(p.burn);
+    this.bloom.strength = 0.42 + p.burn * 0.18;
+  }
+
+  /** Feed the heat-haze pass one screen-space segment per engine. */
+  private updateHeat(burn: number) {
+    const u = this.heat.uniforms;
+    let n = 0;
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), w = new THREE.Vector3();
+    for (const j of this.jets) {
+      if (!j.group.visible || !j.ready) continue;
+      j.group.updateMatrixWorld();
+      for (const e of j.exits) {
+        if (n >= MAX_PLUMES || !e) continue;
+        a.copy(e).applyMatrix4(j.group.matrixWorld).project(this.camera);
+        b.set(e.x, e.y, e.z + j.spec.plume * 1.1).applyMatrix4(j.group.matrixWorld).project(this.camera);
+        w.set(e.x + j.spec.plumeWidth * 0.8, e.y, e.z).applyMatrix4(j.group.matrixWorld).project(this.camera);
+        if (a.z > 1 || b.z > 1) continue;
+        u.uSeg.value[n].set(a.x * 0.5 + 0.5, a.y * 0.5 + 0.5, b.x * 0.5 + 0.5, b.y * 0.5 + 0.5);
+        const aspect = this.w / Math.max(this.h, 1);
+        u.uWidth.value[n] = Math.hypot((w.x - a.x) * 0.5 * aspect, (w.y - a.y) * 0.5) + 0.002;
+        n++;
+      }
+    }
+    u.uCount.value = n;
+    u.uTime.value = this.clock.getElapsedTime();
+    u.uAmp.value = 0.55 * Math.min(1, burn * 1.4);
+    u.uAspect.value = this.w / Math.max(this.h, 1);
   }
 
   render() {

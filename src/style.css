@@ -20,7 +20,7 @@ html.lenis, html.lenis body { height: auto; }
 body { font-family: var(--sans); font-size: 16px; line-height: 1.45; overflow-x: hidden; }
 a { color: inherit; text-decoration: none; }
 img { display: block; max-width: 100%; }
-::selection { background: var(--paper); color: var(--ink); }
+::selection { background: rgba(255, 255, 255, 0.14); color: inherit; }
 .mono { font-family: var(--mono); text-transform: uppercase; letter-spacing: 0.08em; font-size: 11px; }
 
 /* ---------- fixed layers ---------- */
@@ -288,3 +288,8 @@ h1 { font-size: clamp(44px, 7.4vw, 112px); line-height: 0.92; letter-spacing: -0
   .mark span { font-size: 8.5px; }
   .mark:nth-child(n+5) { visibility: hidden; }
 }
+
+/* Story text sits on the moving scene: no accidental selection blocks while scrolling, and a soft shadow so the
+   type reads as printed over the land rather than pasted on it. */
+.chapter .sticky { -webkit-user-select: none; user-select: none; }
+.chapter .big, .chapter .caption, .chapter .statement, .hero-copy { text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 2px 24px rgba(0, 0, 0, 0.28); }

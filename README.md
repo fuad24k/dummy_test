@@ -33,6 +33,7 @@ outline (wing walkways, Tigotek tail codes, stencils). No national or maker insi
 - `src/scene.ts` three.js stage: jets, afterburners, clouds, network grid, stills for cards
 - `src/terrain.ts` the ground and sky, generated on the GPU; the jets fly by sliding it along their heading
 - `src/detail.ts` the airframe finish
+- `src/heat.ts` heat haze behind the engines (screen pass)
 - `src/main.ts` scroll engine (Lenis), overlays, callouts, ground marks, telemetry, boot
 - `src/globe.ts` the 13-country globe (Natural Earth land, public domain)
 - `src/content.ts` every line of copy and where it came from

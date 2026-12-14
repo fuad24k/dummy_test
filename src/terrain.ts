@@ -42,8 +42,12 @@ const vert = /* glsl */ `
   }
 `;
 
+export const NZ = 10;
+
 const frag = /* glsl */ `
+  #define NZ ${NZ}
   uniform float uH; uniform float uTime; uniform float uVis; uniform vec3 uSun; uniform vec3 uHaze; uniform vec3 uInk;
+  uniform float uNet; uniform vec2 uFocus; uniform vec4 uZone[NZ]; uniform float uZoneOn[NZ]; uniform vec3 uZoneTint[NZ];
   varying vec3 vWorld; varying vec2 vP;
   ${NOISE}
   vec3 lin(vec3 c){ return pow(c, vec3(2.2)); }
@@ -88,6 +92,36 @@ const frag = /* glsl */ `
     // the far edge of the world melts into the page ink
     float edge = smoothstep(1300.0, 2300.0, length(vWorld.xz));
     col = mix(col, lin(uHaze) * 0.95, edge);
+
+    // the network, drawn on the land: a faint survey grid, then each zone as a lit outline with a soft fill
+    if (uNet > 0.001) {
+      vec2 w = vWorld.xz;
+      float fr = 1.0 - smoothstep(180.0, 520.0, length(w - uFocus));
+      col *= 1.0 - 0.22 * uNet * fr;
+      vec2 g = abs(fract(w / 40.0 - 0.5) - 0.5) / fwidth(w / 40.0);
+      float gl = 1.0 - min(min(g.x, g.y), 1.0);
+      col += lin(vec3(0.85)) * gl * 0.07 * uNet * fr;
+      // pixel footprint in metres, taken once: derivatives are not reliable inside the loop's branches
+      float px = length(fwidth(w));
+      for (int i = 0; i < NZ; i++) {
+        float on = uZoneOn[i] * uNet;
+        if (on < 0.001) continue;
+        vec2 q = w - uZone[i].xy;
+        float lq = length(q);
+        if (lq > uZone[i].z * 1.4 + px * 10.0) continue;
+        float a = atan(q.y, q.x);
+        float sd = uZone[i].w;
+        float kk = 1.0 + 0.16 * sin(3.0 * a + sd) + 0.09 * sin(7.0 * a + sd * 2.3) + 0.04 * sin(13.0 * a + sd * 0.7);
+        float dd = lq / (uZone[i].z * kk);
+        float fw = px / (uZone[i].z * kk);
+        float line = 1.0 - smoothstep(0.0, fw * 1.4, abs(dd - 1.0));
+        float halo = 1.0 - smoothstep(0.0, fw * 9.0, abs(dd - 1.0));
+        float inside = 1.0 - smoothstep(1.0 - fw, 1.0, dd);
+        vec3 tint = lin(uZoneTint[i]);
+        col = mix(col, col * 0.7 + tint * 0.06, inside * on * 0.6);
+        col += tint * (line * 0.85 + halo * 0.12) * on;
+      }
+    }
     col = mix(lin(uInk), col, uVis);
     gl_FragColor = vec4(col, 1.0);
   }
@@ -126,6 +160,11 @@ export class Terrain {
         uSun: { value: sun.clone().normalize() },
         uHaze: { value: haze },
         uInk: { value: inkS },
+        uNet: { value: 0 },
+        uFocus: { value: new THREE.Vector2() },
+        uZone: { value: Array.from({ length: NZ }, () => new THREE.Vector4()) },
+        uZoneOn: { value: new Array(NZ).fill(0) as number[] },
+        uZoneTint: { value: Array.from({ length: NZ }, () => new THREE.Color(1, 1, 1)) },
       },
       vertexShader: vert,
       fragmentShader: frag,
@@ -156,6 +195,24 @@ export class Terrain {
     // a jet at yaw 0 flies toward -z; positive yaw turns the nose toward -x
     this.offset.x += -Math.sin(heading) * speed * dt;
     this.offset.y += -Math.cos(heading) * speed * dt;
+  }
+
+  private zones: { beat: number }[] = [];
+  /** The network's zones, in world metres; drawn on the ground when setNet turns them on. */
+  setZones(zs: { x: number; z: number; r: number; seed: number; beat: number; kind: string }[]) {
+    const u = this.mat.uniforms;
+    zs.slice(0, NZ).forEach((z, i) => {
+      u.uZone.value[i].set(z.x, z.z, z.r, z.seed);
+      u.uZoneTint.value[i].set(z.kind === "industry" ? 0xff8a6e : z.kind === "core" ? 0xffd27a : 0xbfeeff);
+    });
+    this.zones = zs;
+  }
+
+  setNet(net: number, beat0: number, beat1: number, fx: number, fz: number) {
+    const u = this.mat.uniforms;
+    u.uNet.value = net;
+    u.uFocus.value.set(fx, fz);
+    this.zones.forEach((z, i) => (u.uZoneOn.value[i] = z.beat === 0 ? beat0 : beat1));
   }
 
   set(time: number, vis: number) {

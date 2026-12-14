@@ -230,7 +230,7 @@ function frame(now: number) {
   let t = 0;
   if (story) {
     t = local(active);
-    pose = sample(story, t);
+    pose = sample(story, t, active.id);
     // Tall screens: widen the lens on wide formation shots (not the single-jet top views, which already fit),
     // and centre the hero formation under the headline instead of beside it.
     const aspect = innerWidth / innerHeight;
@@ -240,6 +240,12 @@ function frame(now: number) {
       if (wide) {
         const h = Math.tan((pose.fov * Math.PI) / 360) * ((active.id === "mission" ? 1.5 : 1.05) / aspect);
         pose = { ...pose, fov: Math.min(70, (Math.atan(h) * 360) / Math.PI) };
+      }
+      // the formation's break to both sides is wider than a phone: draw the wings in on tall screens
+      const sq = active.id === "formation" ? clamp((t - 0.5) / 0.4) : active.id === "mission" ? 1 - clamp(t / 0.06) : 0;
+      if (sq > 0) {
+        const k = 1 - 0.5 * sq * sq * (3 - 2 * sq);
+        pose = { ...pose, jets: pose.jets.map((j) => ({ ...j, p: [j.p[0] * k, j.p[1], j.p[2]] as [number, number, number] })) };
       }
       if (active.id === "hero") {
         const d: [number, number, number] = [64, 0, -40];
@@ -339,7 +345,8 @@ function frame(now: number) {
   const formSec = active.id === "formation";
   formationTags.forEach((el, i) => {
     if (!formSec || !pose || (i > 0 && isSmall())) return void (el.style.opacity = "0");
-    const o = band(t, 0.3 + i * 0.05, 0.4 + i * 0.05, 0.9, 1);
+    // on a phone the lead's tag would sit under a wingman once the flight breaks, so it bows out first
+    const o = band(t, 0.3 + i * 0.05, 0.4 + i * 0.05, 0.9, 1) * (isSmall() ? 1 - clamp((t - 0.55) / 0.12) : 1);
     const off: V3 = i === 0 ? [7, 0, -4] : [5, 0, 0];
     const p = stage.projectJet(i, off);
     el.style.opacity = String(o);
@@ -393,8 +400,8 @@ function frame(now: number) {
     const z = ZONES[i];
     if (!netSec || !pose) return void (el.style.opacity = "0");
     const on = z.beat === 0 ? pose.zones0 : pose.zones1;
-    const p = stage.projectWorld(new Vector3(z.x + z.r * 0.6, stage.grid.position.y + 2, z.z - z.r * 0.9));
-    el.style.opacity = String(on * (1 - pose.fade));
+    const p = stage.projectWorld(new Vector3(z.x + z.r * 0.6, stage.groundAt(z.x + z.r * 0.6, z.z - z.r * 0.9) + 4, z.z - z.r * 0.9));
+    el.style.opacity = String(on * pose.grid * (1 - pose.fade));
     el.style.transform = `translate(${p.x}px, ${p.y}px)`;
   });
 

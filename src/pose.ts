@@ -9,6 +9,8 @@ export type Pose = {
   cam: V3; look: V3; up: V3; fov: number;
   jets: JetPose[];
   burn: number; blueprint: number; scan: number; speed: number; life: number;
+  /** how fast the ground slides by, as a share of flying speed (the network chapter nearly holds still) */
+  drift: number;
   cloud: number; rings: number; rays: number; fade: number;
   grid: number; gcam: V3; glook: V3; zones0: number; zones1: number; arcs0: number; arcs1: number;
 };
@@ -37,7 +39,7 @@ export function formation(yaw = 0, spread = 1, at: V3 = [0, 0, 0], pitch = 0, ro
 const base: Pose = {
   cam: [0, 120, 0.01], look: [0, 0, 0], up: UP_TOP, fov: 30,
   jets: formation(),
-  burn: 0.6, blueprint: 0, scan: 0, speed: 0.3, life: 1,
+  burn: 0.6, blueprint: 0, scan: 0, speed: 0.3, life: 1, drift: 1,
   cloud: 0.55, rings: 0, rays: 1, fade: 0,
   grid: 0, gcam: [0, 160, 150], glook: [0, 0, 0], zones0: 0, zones1: 0, arcs0: 0, arcs1: 0,
 };
@@ -53,7 +55,7 @@ const hero0 = P({
   jets: formation(24 * D, 1, [0, 0, 0], 6 * D, 10 * D),
   burn: 1, cloud: 0.42, rings: 0.55, rays: 1, speed: 0.9,
 });
-const heroTurn = P({ ...hero0, cam: [-40, 196, 76], look: [-62, 0, 17], jets: formation(-8 * D, 1.02, [0, 0, 0], 7 * D, -34 * D), speed: 1 });
+const heroTurn = P({ ...hero0, cam: [-30, 196, 76], look: [-50, 0, 17], jets: formation(-8 * D, 1.02, [0, 0, 0], 7 * D, -34 * D), speed: 1 });
 const heroOut = P({ ...hero0, cam: [-30, 170, 62], look: [-50, 0, 13], jets: formation(heroYaw, 1, [0, 0, 0], 8 * D, -8 * D), speed: 0.8 });
 const hero1 = P({ ...hero0, cam: [-18, 134, 40], look: [-30, 0, 6], jets: formation(heroYaw * 0.6, 1.05, [0, 0, 0], 5 * D, -4 * D), speed: 0.6 });
 
@@ -72,6 +74,22 @@ const specs1 = P({ ...specs0, cam: [0, 80, 0.01], jets: specsLead(-4 * D) });
 const form0 = P({ cam: [0, 190, 30], look: [0, 0, 27], up: UP_TOP, jets: formation(0, 1), burn: 0.7, rings: 0.3, cloud: 0.4 });
 const form1 = P({ ...form0, cam: [0, 180, 28], look: [0, 0, 26], jets: formation(0, 0.96, [0, 0, 0], 0, 0, 0.9) });
 
+// The break: the lead holds the centre, each pair peels outward, banking away, and settles wide on its own side.
+const split = (outward: number, bankDeg: number, wide: number): JetPose[] => {
+  const slot = (x: number, z: number, side: number, k: number): JetPose => ({
+    p: [x * wide, 0, z],
+    r: [0, side * outward * k * D, side * bankDeg * k * D],
+    v: 1,
+  });
+  return [
+    { p: [0, 0, 24], r: [0, 0, 0], v: 1 },
+    slot(-46, 15, 1, 1), slot(46, 15, -1, 1),
+    slot(-86, 21, 1, 1.25), slot(86, 21, -1, 1.25),
+  ];
+};
+const formBreak = P({ ...form1, cam: [0, 196, 24], look: [0, 0, 22], jets: split(9, 24, 0.82), speed: 0.7 });
+const formSplit = P({ ...form1, cam: [0, 206, 22], look: [0, 0, 20], jets: split(2, 5, 1), rings: 0, speed: 0.6 });
+
 // Mission: five beats across the chapter (0, .2, .4, .6, .8)
 const m0 = P({ cam: [0, 46, 118], look: [-8, -8, -10], up: UP_Y, fov: 32, jets: formation(0, 0.9), burn: 0.6, cloud: 0.9, speed: 0.6, rays: 0.7 });
 const m0b = P({ ...m0, cam: [-6, 38, 96] });
@@ -81,28 +99,31 @@ const m2 = P({ cam: [58, 9, -16], look: [0, 0, 2], up: UP_Y, fov: 28, jets: form
 const m2b = P({ ...m2, cam: [50, 6, 4] });
 const m3 = P({ cam: [0, 70, 0.01], look: [0, 0, 0], up: UP_TOP, jets: specsLead(0), scan: 0, burn: 0.5, cloud: 0.3, rings: 0.6, rays: 0.6 });
 const m3b = P({ ...m3, scan: 1 });
-const m4 = P({ cam: [0, -14, 92], look: [0, 18, -40], up: UP_Y, fov: 34, jets: formation(0, 0.9, [0, 0, 0], 12 * D), burn: 1, cloud: 0.7, speed: 1, rays: 1 });
-const m4b = P({ ...m4, jets: formation(0, 0.9, [0, 60, -220], 22 * D), fade: 1 });
+const m4 = P({ cam: [0, -8, 92], look: [0, 6, -40], up: UP_Y, fov: 34, jets: formation(0, 0.9, [0, 0, 0], 9 * D), burn: 1, cloud: 0.7, speed: 1, rays: 1 });
+const m4mid = P({ ...m4, jets: formation(0, 0.9, [0, 8, -30], 7 * D) });
+const m4b = P({ ...m4, cam: [0, 40, 150], look: [0, -40, -40], jets: formation(0, 0.92, [0, 4, -20], 2 * D), cloud: 0.4, speed: 0.6 });
 
-// Network: the grid world
-const n0 = P({ grid: 1, gcam: [0, 190, 210], glook: [0, 0, 0], zones0: 1, arcs0: 1, rays: 0.25, burn: 0, cloud: 0, fade: 0 });
-const nIn = P({ ...n0, fade: 1, arcs0: 0, zones0: 0, gcam: [0, 150, 160] });
-const n1 = P({ ...n0, gcam: [0, 380, 330], glook: [0, 0, -10], zones1: 1, arcs1: 1 });
+// Network: the same world from high above. The formation keeps flying; the partner map lights up on the land below.
+const nJets = (z: number) => formation(0, 0.9, [0, 0, z], 0, 0, 1);
+const nIn = P({ ...m4b, grid: 0, zones0: 0, arcs0: 0, drift: 0.6 });
+const n0 = P({ cam: [0, 330, 330], look: [0, -300, -20], up: UP_Y, fov: 34, jets: nJets(195), burn: 0.6, cloud: 0.12, rays: 0.3, speed: 0.4, drift: 0.06,
+  grid: 1, zones0: 1, arcs0: 1, glook: [0, 0, 0] });
+const n1 = P({ ...n0, cam: [0, 470, 470], look: [0, -300, -40], jets: nJets(245), zones1: 1, arcs1: 1, glook: [0, 0, -10] });
 const nOut = P({ ...n1, fade: 1 });
 
 export type Keys = [number, Pose][];
 export const STORY: Record<string, Keys> = {
-  hero: [[0, hero0], [0.12, hero0], [0.5, heroTurn], [0.78, heroOut], [1, hero1]],
+  hero: [[0, hero0], [0.45, heroTurn], [0.75, heroOut], [1, hero1]],
   specs: [[0, P({ ...hero1, rings: 0.6 })], [0.18, specs0], [0.85, specs1], [1, specs1]],
-  formation: [[0, specs1], [0.22, form0], [1, form1]],
+  formation: [[0, specs1], [0.2, form0], [0.48, form1], [0.7, formBreak], [0.9, formSplit], [1, formSplit]],
   mission: [
-    [0, form1], [0.06, m0], [0.15, m0b],
+    [0, formSplit], [0.06, m0], [0.15, m0b],
     [0.2, m1], [0.33, m1b],
     [0.4, m2], [0.53, m2b],
     [0.6, m3], [0.73, m3b],
-    [0.8, m4], [0.9, P({ ...m4, jets: formation(0, 0.9, [0, 20, -70], 16 * D) })], [1, m4b],
+    [0.8, m4], [0.9, m4mid], [1, m4b],
   ],
-  network: [[0, nIn], [0.08, n0], [0.42, n0], [0.6, n1], [0.9, n1], [1, nOut]],
+  network: [[0, nIn], [0.12, n0], [0.42, n0], [0.6, n1], [0.9, n1], [1, nOut]],
 };
 
 /* --- blending ------------------------------------------------------ */
@@ -123,19 +144,56 @@ export function mix(a: Pose, b: Pose, t: number): Pose {
       (o as Record<string, unknown>)[k] = lerp(va as number, vb as number, t);
     }
   }
-  // The grid world is a switch, not a blend: the fade hides the cut.
-  o.grid = t < 0.5 ? a.grid : b.grid;
-  if (a.grid !== b.grid) o.grid = a.fade > 0.5 || b.fade > 0.5 ? (t < 0.5 ? a.grid : b.grid) : b.grid;
   return o;
 }
 
-export function sample(keys: Keys, t: number): Pose {
+/** Hermite step between b and c with tangents from their neighbours, scaled for uneven key spacing. */
+function herm(a: number, b: number, c: number, d: number, ta: number, tb: number, tc: number, td: number, u: number, clampIt: boolean) {
+  const span = tc - tb;
+  const m1 = ((c - a) / Math.max(tc - ta, 1e-6)) * span;
+  const m2 = ((d - b) / Math.max(td - tb, 1e-6)) * span;
+  const u2 = u * u, u3 = u2 * u;
+  const v = (2 * u3 - 3 * u2 + 1) * b + (u3 - 2 * u2 + u) * m1 + (-2 * u3 + 3 * u2) * c + (u3 - u2) * m2;
+  return clampIt ? Math.min(Math.max(v, Math.min(b, c)), Math.max(b, c)) : v;
+}
+
+function smoothAt(keys: Keys, i: number, u: number): Pose {
+  const k = (j: number) => keys[Math.max(0, Math.min(keys.length - 1, j))];
+  const [ta, A] = k(i - 2), [tb, B] = k(i - 1), [tc, C] = k(i), [td, Dk] = k(i + 1);
+  const TA = i - 2 < 0 ? tb - (tc - tb) : ta, TD = i + 1 >= keys.length ? tc + (tc - tb) : td;
+  const o = {} as Pose;
+  for (const key of Object.keys(B) as (keyof Pose)[]) {
+    if (key === "jets") {
+      o.jets = B.jets.map((_, n) => {
+        const f = (sel: (j: JetPose) => V3, x: number): number => herm(sel(A.jets[n])[x], sel(B.jets[n])[x], sel(C.jets[n])[x], sel(Dk.jets[n])[x], TA, tb, tc, TD, u, false);
+        return {
+          p: [f((j) => j.p, 0), f((j) => j.p, 1), f((j) => j.p, 2)] as V3,
+          r: [f((j) => j.r, 0), f((j) => j.r, 1), f((j) => j.r, 2)] as V3,
+          v: lerp(B.jets[n].v, C.jets[n].v, ease(u)),
+        };
+      });
+    } else if (Array.isArray(B[key])) {
+      const g = (P0: Pose) => P0[key] as V3;
+      (o as Record<string, unknown>)[key] = [0, 1, 2].map((x) => herm(g(A)[x], g(B)[x], g(C)[x], g(Dk)[x], TA, tb, tc, TD, u, false));
+    } else {
+      const g = (P0: Pose) => P0[key] as number;
+      (o as Record<string, unknown>)[key] = herm(g(A), g(B), g(C), g(Dk), TA, tb, tc, TD, u, true);
+    }
+  }
+  return o;
+}
+
+/** Chapters that flow as one continuous move; the others hold on each beat. */
+const SMOOTH = new Set(["hero", "specs", "formation", "network"]);
+
+export function sample(keys: Keys, t: number, chapter = ""): Pose {
   if (t <= keys[0][0]) return keys[0][1];
   for (let i = 1; i < keys.length; i++) {
     const [t1, p1] = keys[i];
     if (t <= t1) {
       const [t0, p0] = keys[i - 1];
-      return mix(p0, p1, ease((t - t0) / Math.max(t1 - t0, 1e-6)));
+      const u = (t - t0) / Math.max(t1 - t0, 1e-6);
+      return SMOOTH.has(chapter) ? smoothAt(keys, i, u) : mix(p0, p1, ease(u));
     }
   }
   return keys[keys.length - 1][1];

@@ -1,0 +1,10 @@
+﻿node_modules/
+dist/
+raw-models/
+.vercel/
+
+public/raw
+
+# kept local: dev viewer, design reference
+viewer.html
+design-ref/

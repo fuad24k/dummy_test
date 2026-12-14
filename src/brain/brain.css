@@ -162,7 +162,10 @@ body.is-open .boot { display: none; }
     position: fixed; top: 60px; left: 0; bottom: 0; height: auto; width: min(300px, 84vw); z-index: 15;
     background: rgba(12, 12, 14, 0.97); backdrop-filter: blur(18px); transform: translateX(-102%); transition: transform .3s cubic-bezier(.2, .7, .2, 1);
   }
-  body.menu-open #side { transform: none; }
+  body.menu-open #side { transform: none; box-shadow: 24px 0 60px rgba(0, 0, 0, 0.5); }
+  #main { transition: opacity .3s; }
+  body.menu-open #main { opacity: 0.22; }
+  body.menu-open { overflow: hidden; }
   #main { padding: 26px 16px 100px; }
   .tiles { grid-template-columns: repeat(2, 1fr); }
   .row { flex-direction: column; gap: 3px; }

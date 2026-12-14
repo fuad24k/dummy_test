@@ -6,19 +6,35 @@ const GAP = 1600; // ms allowed between taps
 
 type Hooks = { onOpen?: () => void; onClose?: () => void };
 
-export function installGate(hits: (x: number, y: number) => boolean, hooks: Hooks = {}) {
+export function installGate(hits: (x: number, y: number, slop: number) => boolean, hooks: Hooks = {}) {
   let count = 0;
   let last = 0;
   let open: HTMLElement | null = null;
 
+  // Taps are read from pointer events, not "click": iOS Safari sends no click for a tap on the 3D canvas (it is not
+  // a link or a button), so a click listener never hears a phone. A tap is a press that ends where it began, soon;
+  // a press that turns into a scroll is cancelled by the browser and never counts.
+  let down: { id: number; x: number; y: number; t: number; touch: boolean } | null = null;
   addEventListener(
-    "click",
+    "pointerdown",
     (e) => {
-      if (open) return;
+      if (open || !e.isPrimary || e.button > 0) return;
       const t = e.target as HTMLElement | null;
-      if (t?.closest("a, button, input, textarea, select, label, #menu, #nav")) return;
+      if (t?.closest("a, button, input, textarea, select, label, #menu, #nav")) return void (down = null);
+      down = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now(), touch: e.pointerType !== "mouse" };
+    },
+    { passive: true }
+  );
+  addEventListener("pointercancel", () => (down = null), { passive: true });
+  addEventListener(
+    "pointerup",
+    (e) => {
+      const d = down;
+      down = null;
+      if (open || !d || d.id !== e.pointerId) return;
       const now = performance.now();
-      if (!hits(e.clientX, e.clientY)) {
+      if (now - d.t > 600 || Math.hypot(e.clientX - d.x, e.clientY - d.y) > (d.touch ? 14 : 6)) return;
+      if (!hits(d.x, d.y, d.touch ? 44 : 26)) {
         count = 0;
         return;
       }

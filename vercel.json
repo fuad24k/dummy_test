@@ -15,11 +15,12 @@
   ],
   "functions": {
     "api/brain.js": {
-      "includeFiles": "brain/brain.bin",
+      "includeFiles": "brain/*.bin",
       "memory": 1024,
       "maxDuration": 15
     },
     "api/brain-login.js": {
+      "includeFiles": "brain/pass.bin",
       "memory": 1024,
       "maxDuration": 10
     }

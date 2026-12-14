@@ -96,6 +96,7 @@ const formationTags = FORMATION_TAGS.map((t) => {
   tagsEl.appendChild(d);
   return d;
 });
+const tagSize: number[] = [];
 const zoneTags = ZONES.map((z) => {
   const d = document.createElement("div");
   d.className = `tag zone${z.kind === "industry" ? " hot" : ""}`;
@@ -196,7 +197,7 @@ function measure() {
 /* ---------------- scroll ---------------- */
 // Light smoothing: the page answers the wheel at once and settles in a few frames.
 const lenis = new Lenis({ lerp: 0.14, smoothWheel: !reduced, wheelMultiplier: 1.2, touchMultiplier: 1.4 });
-installGate((x, y) => stage.hitsCockpit(x, y), { onOpen: () => lenis.stop(), onClose: () => lenis.start() });
+installGate((x, y, slop) => stage.hitsCockpit(x, y, slop), { onOpen: () => lenis.stop(), onClose: () => lenis.start() });
 lenis.stop();
 if (import.meta.env.DEV) {
   Object.assign(window, {
@@ -218,7 +219,8 @@ let lastName = "";
 function frame(now: number) {
   lenis.raf(now);
   const y = lenis.scroll;
-  const vh = innerHeight;
+  // the sticky frames are 100vh tall; on a phone that is the tall viewport, which the stage measures
+  const vh = stage.h;
 
   // active section: the last one whose top has passed
   let active = secs[0];
@@ -397,20 +399,32 @@ function frame(now: number) {
   });
 
   // ---- network zone tags ----
+  // On a phone the zones sit close together on screen, so a tag that would cover one already placed is left out.
   const netSec = active.id === "network";
+  const placed: [number, number, number, number][] = [];
+  const smallNet = isSmall();
   zoneTags.forEach((el, i) => {
     const z = ZONES[i];
     if (!netSec || !pose) return void (el.style.opacity = "0");
     const on = z.beat === 0 ? pose.zones0 : pose.zones1;
     const p = stage.projectWorld(new Vector3(z.x + z.r * 0.6, stage.groundAt(z.x + z.r * 0.6, z.z - z.r * 0.9) + 4, z.z - z.r * 0.9));
-    el.style.opacity = String(on * pose.grid * (1 - pose.fade));
+    let o = on * pose.grid * (1 - pose.fade);
+    if (smallNet && o > 0.01) {
+      const w = (tagSize[i] ||= el.offsetWidth), h = 22;
+      const box: [number, number, number, number] = [p.x, p.y, p.x + w, p.y + h];
+      const offScreen = box[0] < 4 || box[2] > innerWidth - 4;
+      if (offScreen || placed.some((b) => box[0] < b[2] + 6 && box[2] + 6 > b[0] && box[1] < b[3] + 4 && box[3] + 4 > b[1])) o = 0;
+      else placed.push(box);
+    }
+    el.style.opacity = String(o);
     el.style.transform = `translate(${p.x}px, ${p.y}px)`;
   });
 
   // ---- telemetry for non-beat chapters ----
   if (["hero", "specs"].includes(active.id)) setTelemetry(active.id);
   else if (!["mission", "network"].includes(active.id)) setTelemetry("");
-  tele.style.opacity = active.id === "specs" ? (isSmall() ? "0" : String(band(t, 0.22, 0.32, 0.86, 0.96))) : "1";
+  // on a phone the flight log shares the bottom edge with the story captions, so it shows only on the opening frame
+  tele.style.opacity = isSmall() ? (active.id === "hero" ? "1" : "0") : active.id === "specs" ? String(band(t, 0.22, 0.32, 0.86, 0.96)) : "1";
 
   // ---- nav ticker ----
   const name = beatName || active.name;
@@ -452,8 +466,13 @@ async function makeStills() {
 /* ---------------- go ---------------- */
 async function start() {
   measure();
+  // A phone fires resize whenever its address bar slides in or out. Only a real change of the stage's box (a turn
+  // of the phone, a new window size) re-lays the page; the bar alone changes nothing, so the flight never jumps.
+  let lastW = innerWidth;
   addEventListener("resize", () => {
-    stage.resize();
+    const changed = stage.resize();
+    if (!changed && innerWidth === lastW) return;
+    lastW = innerWidth;
     globe.resize();
     measure();
   });

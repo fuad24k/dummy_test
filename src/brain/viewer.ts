@@ -292,6 +292,13 @@ async function boot() {
     location.replace("/");
   });
   $("#menu").addEventListener("click", () => document.body.classList.toggle("menu-open"));
+  // phone: a tap on the dimmed page beside the drawer closes it
+  $("#main").addEventListener("click", (e) => {
+    if (!document.body.classList.contains("menu-open")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    document.body.classList.remove("menu-open");
+  }, true);
   await route();
 }
 boot();

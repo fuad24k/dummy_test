@@ -19,6 +19,30 @@ function secret() {
   return { key, passHash };
 }
 
+// The password hash. brain/pass.bin (made by tools/brain-pass.mjs) holds the current one, sealed with the key, so the
+// password can change with a deploy alone; the hash inside BRAIN_SECRET is used only when that file is absent.
+const PASS_MAGIC = Buffer.from("FBP1");
+let sealedHash = null;
+function passHash() {
+  if (sealedHash === null) {
+    sealedHash = "";
+    let buf = null;
+    try {
+      buf = readFileSync(join(process.cwd(), "brain", "pass.bin"));
+    } catch {
+      buf = null;
+    }
+    if (buf) {
+      if (!buf.subarray(0, 4).equals(PASS_MAGIC)) throw new Error("pass.bin: wrong format");
+      const d = createDecipheriv("aes-256-gcm", subkey("fuad24k-brain/pass"), buf.subarray(4, 16));
+      d.setAAD(PASS_MAGIC);
+      d.setAuthTag(buf.subarray(16, 32));
+      sealedHash = Buffer.concat([d.update(buf.subarray(32)), d.final()]).toString("utf8");
+    }
+  }
+  return sealedHash || secret().passHash;
+}
+
 function master() {
   const key = Buffer.from(secret().key, "base64");
   if (key.length !== 32) throw new Error("brain is not configured");
@@ -30,11 +54,11 @@ function subkey(label) {
 }
 
 function sessionKey() {
-  return createHmac("sha256", subkey("fuad24k-brain/session")).update(secret().passHash).digest();
+  return createHmac("sha256", subkey("fuad24k-brain/session")).update(passHash()).digest();
 }
 
 export function checkPassword(pw) {
-  const [alg, N, r, p, salt, hash] = secret().passHash.split("$");
+  const [alg, N, r, p, salt, hash] = passHash().split("$");
   if (alg !== "scrypt" || !hash || typeof pw !== "string" || pw.length === 0 || pw.length > 256) return false;
   const want = Buffer.from(hash, "base64");
   const got = scryptSync(pw.normalize("NFC"), Buffer.from(salt, "base64"), want.length, {

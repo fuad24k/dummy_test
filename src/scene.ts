@@ -470,7 +470,7 @@ export class Stage {
     this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.85, 0.55, 0.82);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
-    this.resize();
+    this.resize(true);
   }
 
   async load(onProgress: (p: number) => void) {
@@ -520,16 +520,26 @@ export class Stage {
     report();
   }
 
-  resize() {
-    this.w = window.innerWidth;
-    this.h = window.innerHeight;
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+  /** Size the stage to its canvas box (100vw x 100vh). On a phone 100vh is the tall viewport, so the stage keeps its
+   *  size while the browser's address bar slides in and out; it only redraws at a new size when the box changes.
+   *  Phones and tablets render at a lower pixel ratio: their screens are dense and the bloom and heat passes are
+   *  full-screen, so this is what keeps the flight at a steady frame rate. */
+  resize(force = false) {
+    const c = this.renderer.domElement;
+    const w = c.clientWidth || window.innerWidth;
+    const h = c.clientHeight || window.innerHeight;
+    if (!force && w === this.w && h === this.h) return false;
+    this.w = w;
+    this.h = h;
+    const coarse = window.matchMedia("(pointer: coarse)").matches;
+    const dpr = Math.min(window.devicePixelRatio || 1, coarse ? 1.3 : 1.75);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(this.w, this.h, false);
     this.composer.setPixelRatio(dpr);
     this.composer.setSize(this.w, this.h);
     this.camera.aspect = this.w / this.h;
     this.camera.updateProjectionMatrix();
+    return true;
   }
 
   /** Screen position (CSS px) of a point in a jet's local frame. */
@@ -543,7 +553,7 @@ export class Stage {
 
   /** True when a screen point (CSS px) lands on the lead jet's cockpit: its canopy, in jet-frame metres, with room
    *  for a finger. The brain gate counts these taps. */
-  hitsCockpit(x: number, y: number): boolean {
+  hitsCockpit(x: number, y: number, slop = 26): boolean {
     const j = this.jets[0];
     if (!j || !j.ready || !j.group.visible) return false;
     const c = j.spec.canopy;
@@ -552,10 +562,11 @@ export class Stage {
     const hit = this.ray.intersectObject(j.body, true)[0];
     if (hit) {
       const p = j.group.worldToLocal(hit.point.clone());
-      if ((p.x / (c.half * 2.2)) ** 2 + ((p.z - c.z) / (c.len * 1.4)) ** 2 <= 1) return true;
+      const g = slop > 26 ? 1.6 : 1;
+      if ((p.x / (c.half * 2.2 * g)) ** 2 + ((p.z - c.z) / (c.len * 1.4 * g)) ** 2 <= 1) return true;
     }
     const s = this.projectJet(0, [0, 0, c.z]);
-    return !s.behind && Math.hypot(s.x - x, s.y - y) <= 26;
+    return !s.behind && Math.hypot(s.x - x, s.y - y) <= slop;
   }
 
   projectWorld(p: THREE.Vector3) {

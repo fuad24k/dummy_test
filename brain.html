@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#0a0a0b" />
+  <title>Brain</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+</head>
+<body>
+  <div id="app">
+    <div class="boot mono">Opening</div>
+    <header id="bar">
+      <button id="menu" aria-label="Sections"><span></span><span></span></button>
+      <a class="brand" href="#/"><i></i>Brain<span class="mono" style="color: var(--faint); font-weight: 400">Al Fuad</span></a>
+      <div class="searchbox">
+        <input id="q" type="search" placeholder="Search everything" autocomplete="off" spellcheck="false" aria-label="Search the brain" />
+        <kbd>Ctrl K</kbd>
+      </div>
+      <button class="pill" id="lock">Lock</button>
+    </header>
+    <div class="shell">
+      <nav id="side" aria-label="Sections"></nav>
+      <main id="main"></main>
+    </div>
+  </div>
+  <script type="module" src="/src/brain/viewer.ts"></script>
+</body>
+</html>

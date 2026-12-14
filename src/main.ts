@@ -5,6 +5,7 @@ import { Stage, ZONES } from "./scene";
 import { Globe } from "./globe";
 import { groundY } from "./terrain";
 import { STORY, sample, formation, type Pose, type V3 } from "./pose";
+import { installGate } from "./gate";
 import { BOOT, TELEMETRY, BEAT_NAMES, FORMATION_TAGS, CARDS, COUNTRIES, PANELS, BENCH, type Line } from "./content";
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector(s) as T;
@@ -195,6 +196,7 @@ function measure() {
 /* ---------------- scroll ---------------- */
 // Light smoothing: the page answers the wheel at once and settles in a few frames.
 const lenis = new Lenis({ lerp: 0.14, smoothWheel: !reduced, wheelMultiplier: 1.2, touchMultiplier: 1.4 });
+installGate((x, y) => stage.hitsCockpit(x, y), { onOpen: () => lenis.stop(), onClose: () => lenis.start() });
 lenis.stop();
 if (import.meta.env.DEV) {
   Object.assign(window, {

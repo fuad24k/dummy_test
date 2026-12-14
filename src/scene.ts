@@ -539,6 +539,25 @@ export class Stage {
     return this.toScreen(v);
   }
 
+  private ray = new THREE.Raycaster();
+
+  /** True when a screen point (CSS px) lands on the lead jet's cockpit: its canopy, in jet-frame metres, with room
+   *  for a finger. The brain gate counts these taps. */
+  hitsCockpit(x: number, y: number): boolean {
+    const j = this.jets[0];
+    if (!j || !j.ready || !j.group.visible) return false;
+    const c = j.spec.canopy;
+    j.group.updateMatrixWorld();
+    this.ray.setFromCamera(new THREE.Vector2((x / this.w) * 2 - 1, -(y / this.h) * 2 + 1), this.camera);
+    const hit = this.ray.intersectObject(j.body, true)[0];
+    if (hit) {
+      const p = j.group.worldToLocal(hit.point.clone());
+      if ((p.x / (c.half * 2.2)) ** 2 + ((p.z - c.z) / (c.len * 1.4)) ** 2 <= 1) return true;
+    }
+    const s = this.projectJet(0, [0, 0, c.z]);
+    return !s.behind && Math.hypot(s.x - x, s.y - y) <= 26;
+  }
+
   projectWorld(p: THREE.Vector3) {
     return this.toScreen(p.clone());
   }

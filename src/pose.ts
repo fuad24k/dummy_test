@@ -137,20 +137,19 @@ const n1 = P({ ...n0, cam: [0, 470, 470], look: [0, -300, -40], jets: nJets(245)
 // The break, between the Industries frame and the bench (Fuad's notes of 21 Dec 2026 on his sketch of that frame).
 // The flight first comes up toward the camera, slowly, until the aircraft are large. Then the four wingmen roll into
 // turns away from the lead and fly banked arcs out of the picture to their own sides, the outer pair first and further
-// round. The lead keeps coming, and twists on its way in: one roll and it is larger; a second roll, larger still and
-// close enough for its markings to read; a half roll that lifts it toward the top of the picture, so that only some
-// 70% of it shows; and a last roll so close to the camera that its dark underside fills the screen while the bench
-// comes up over it. Each roll eases out level (or, after the half roll, inverted) before the next one starts, so the
-// twists read one by one. The camera holds still throughout: the map stays where it was and only the aircraft move.
+// round. The lead keeps coming and flies on up the picture, twisting as it goes: one whole roll, and it is larger;
+// then a second that carries it up and in toward the camera, its underside passing close, until its nose is out of
+// the top of the picture. The screen goes black with that roll some 70% done and still turning, and the bench comes
+// up over the black. (Fuad, round 5: four rolls felt endless; one, and seventy percent of another.) The camera holds still throughout: the map stays where it was and only the aircraft move.
 //
 // The break is paced in screens of scroll, not in the chapter's progress, so it keeps its pace whatever the
 // chapter's length. NETWORK_LEN is the chapter's --len in index.html (tools/tests/pose.test.mjs holds them equal).
-export const NETWORK_LEN = 720;
+export const NETWORK_LEN = 590;
 /** The chapter's progress at which the break starts, and the last one it is keyed to. The keys run past 1: from
  *  there the pinned frame is on its way out and the next section is coming up over it (see `exitOf` in main.ts). */
 // (it starts where it always did: 0.78 of the way through the chapter when its --len was 460, the same scroll from
 // the chapter's top)
-export const BREAK = { from: (0.78 * (460 - 100)) / (NETWORK_LEN - 100), to: NETWORK_LEN / (NETWORK_LEN - 100) + 0.005 };
+export const BREAK = { from: (0.78 * (460 - 100)) / (NETWORK_LEN - 100), to: NETWORK_LEN / (NETWORK_LEN - 100) + 0.015 };
 /** Screens of scroll since the break started, at the chapter's progress t. */
 export const breakScreens = (t: number) => ((t - BREAK.from) * (NETWORK_LEN - 100)) / 100;
 
@@ -167,8 +166,10 @@ const OUTER: Peel = { wait: 0, turn: 124, over: 38, bank: 76, keep: 58, creep: 0
  *  and how far they have flown when they start to go (they are gone 60 m on: by then out of a 21:9 picture). */
 export const PEEL = { from: 0.8, speed: 175, gone: 55 };
 /** The lead's rolls, to the right: where each starts and ends (screens into the break) and how far it turns
- *  (turns). Two whole rolls, a half roll, and the last whole roll. */
-export const ROLLS: [number, number, number][] = [[1.12, 1.57, 1], [1.64, 2.14, 1], [2.21, 2.53, 0.5], [2.6, 3.17, 1]];
+ *  (turns). One whole roll; then a second whole one that the dark cuts off at CUT of the way round (DARK.to falls
+ *  inside it), so the lead is still turning as the screen goes black. */
+export const ROLLS: [number, number, number][] = [[1.05, 1.55, 1], [1.62, 2.3424, 1]];
+export const CUT = 0.7;
 
 const unit = (x: number) => Math.min(1, Math.max(0, x));
 const sub3 = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -201,15 +202,17 @@ function curve(keys: [number, number][]): (x: number) => number {
   };
 }
 /** The lead's way in: at s screens into the break, its distance from the camera (metres) and its height in the
- *  picture (half heights up from the middle). Large after the first roll, close after the second, eased back and
- *  high after the half roll (its nose out of the top of a wide picture), then in until it fills the screen. */
+ *  picture (half heights up from the middle). Large through the first roll and a little up the picture; then in
+ *  the second it comes in close and on up (forward is up), until its nose is out of the top as the screen goes
+ *  black. */
 const LEAD_WAY: [number, number, number][] = [
-  [0, dist0, y0], [0.95, 100, -0.1], [1.57, 72, -0.03], [2.14, 46, 0.04], [2.53, 52, 0.75], [3.17, 13, 0.12], [4.4, 11, 0.1],
+  [0, dist0, y0], [0.95, 100, -0.1], [1.55, 80, 0.02], [2.08, 30, 0.85], [2.7, 18, 1.2],
 ];
 export const leadDist = curve(LEAD_WAY.map(([s, d]) => [s, d]));
 const leadY = curve(LEAD_WAY.map(([s, , y]) => [s, y]));
-/** The last roll ends in the dark: the screen goes to black as the lead fills it, before the bench's words come up. */
-export const DARK = { from: 2.97, to: 3.32 };
+/** The second roll ends in the dark: the screen goes to black quickly, just after the lead's underside has passed
+ *  close and with the roll CUT of the way round, before the bench's words come up. */
+export const DARK = { from: 1.95, to: 2.08 };
 const step01 = (x: number) => { const u = unit(x); return u * u * (3 - 2 * u); };
 const rollAt = (s: number) => -2 * Math.PI * ROLLS.reduce((a, [s0, s1, n]) => a + n * step01((s - s0) / (s1 - s0)), 0);
 /** Metres a wingman has flown since the turns began: a short run-up, then the steady pace. */
@@ -265,6 +268,13 @@ export type Keys = [number, Pose][];
 const nBreakKeys: Keys = [];
 const BREAK_STEP = 0.01;
 for (let i = 1; BREAK.from + i * BREAK_STEP < BREAK.to + 1e-9; i++) nBreakKeys.push([BREAK.from + i * BREAK_STEP, nBreak(BREAK.from + i * BREAK_STEP)]);
+// a key exactly where the dark starts and one where it is whole: the quick fade is 0 up to the first, 1 from the second
+for (const s of [DARK.from, DARK.to]) {
+  const t = BREAK.from + (s * 100) / (NETWORK_LEN - 100);
+  for (let i = nBreakKeys.length - 1; i >= 0; i--) if (Math.abs(nBreakKeys[i][0] - t) < BREAK_STEP / 3) nBreakKeys.splice(i, 1);
+  nBreakKeys.push([t, nBreak(t)]);
+}
+nBreakKeys.sort((a, b) => a[0] - b[0]);
 /** The network's own beats keep the scroll they had before the break was lengthened (the chapter's --len was 460):
  *  a progress of that chapter, as a progress of this one. */
 const NET = (t: number) => (t * (460 - 100)) / (NETWORK_LEN - 100);
@@ -313,8 +323,16 @@ export function mix(a: Pose, b: Pose, t: number): Pose {
 /** Hermite step between b and c with tangents from their neighbours, scaled for uneven key spacing. */
 function herm(a: number, b: number, c: number, d: number, ta: number, tb: number, tc: number, td: number, u: number, clampIt: boolean) {
   const span = tc - tb;
-  const m1 = ((c - a) / Math.max(tc - ta, 1e-6)) * span;
-  const m2 = ((d - b) / Math.max(td - tb, 1e-6)) * span;
+  let m1 = ((c - a) / Math.max(tc - ta, 1e-6)) * span;
+  let m2 = ((d - b) / Math.max(td - tb, 1e-6)) * span;
+  if (clampIt) {
+    // a level (a fade, a glow) runs one way between two keys: a tangent against the step, or steeper than three
+    // times it, is cut back (Fritsch and Carlson), so a quick fade to black neither dips before it starts nor bulges
+    const step = c - b;
+    if (step === 0) return b;
+    if (m1 * step < 0) m1 = 0; else if (Math.abs(m1) > 3 * Math.abs(step)) m1 = 3 * step;
+    if (m2 * step < 0) m2 = 0; else if (Math.abs(m2) > 3 * Math.abs(step)) m2 = 3 * step;
+  }
   const u2 = u * u, u3 = u2 * u;
   const v = (2 * u3 - 3 * u2 + 1) * b + (u3 - 2 * u2 + u) * m1 + (-2 * u3 + 3 * u2) * c + (u3 - u2) * m2;
   return clampIt ? Math.min(Math.max(v, Math.min(b, c)), Math.max(b, c)) : v;

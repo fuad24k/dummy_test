@@ -33,6 +33,30 @@ export type Livery = {
   walk: { pts: P2[]; at: P2; room: P2 };
   /** station of the yellow warning band across the spine, ahead of the canopy */
   band?: number;
+  /**
+   * The underside, where it is its own (Fuad, round 5: the lead rolls close past the camera and shows its belly, so
+   * the detail there must be complete). Where an airframe has none, its underside shows the top's lines.
+   */
+  under?: Underside;
+};
+
+export type Underside = {
+  /** doors and access panels, in place of the top's: outlined, right half, mirrored (one across the spine if it
+   *  starts on it), with a row of fasteners inside */
+  panels: P2[][];
+  /** lines of its own, right half, mirrored */
+  lines: P2[][];
+  /** the landing gear doors among the panels: edged in red */
+  gear: P2[][];
+  /** corrugated skin: lines along the airflow, `pitch` metres apart, from x[0] to x[1], between the stations z(x) */
+  corr: { x: [number, number]; z: (x: number) => [number, number]; pitch: number }[];
+  /** blade antennas: x and z of the middle, length along the airflow (mirrored unless on the centreline) */
+  blades: { x: number; z: number; len: number }[];
+  /** small stencils read from below, centred on `at`, `h` metres tall (mirrored unless on the centreline) */
+  stencils: { text: string; at: P2; h: number; red?: boolean }[];
+  /** the number underneath, if it must sit elsewhere than the top's: its numerals' height and the gap between
+   *  them, in metres (kept on the flat of the wing, clear of the curve into the fuselage) */
+  number?: { height: number; gap: number };
 };
 
 /** a line across the body at station z, from x0 (the centreline unless given) out to x */
@@ -101,6 +125,43 @@ const sr71: Livery = {
   ],
   // the outer wing between its leading edge wedges, the nacelle and the elevon
   walk: { pts: [[5.45, srLE(5.45) + 0.45], [7.86, 11.5], [5.45, 11.54]], at: [6.35, 10.85], room: [1.7, 0.75] },
+  // Underneath: the nose gear doors behind the cockpits, the main gear doors between the fuselage and the nacelles
+  // (clear of the number, which the underside carries too), equipment bays along the chines, access panels, three
+  // blade antennas on the centreline, and the corrugated skin of the wings.
+  under: {
+    panels: [
+      rect(1.0, 2.9, 1.7, 4.9), // main gear door
+      rect(0, 0.42, -9.7, -7.5), // nose gear doors
+      rect(1.0, 1.7, -11.2, -9.9), // chine bays
+      rect(1.0, 2.0, -9.1, -7.4),
+      rect(1.0, 2.15, -6.6, -5.0),
+      rect(1.0, 2.2, -4.2, -2.6),
+      rect(1.25, 1.75, 10.4, 11.1), // fuel access, inner wing
+      rect(2.15, 2.65, 10.4, 11.0),
+      rect(5.75, 6.3, 8.6, 9.3), // outer wing access
+      rect(0, 0.5, -13.0, -12.3), // avionics, under the nose
+      rect(0, 0.55, -5.9, -5.2),
+    ],
+    lines: [
+      along(0, -9.7, -7.5), // the two nose gear doors meet on the centreline
+      [[1.0, 3.3], [2.9, 3.3]], // the main gear door is two
+    ],
+    gear: [rect(1.0, 2.9, 1.7, 4.9), rect(0, 0.42, -9.7, -7.5)],
+    corr: [
+      { x: [0.95, 3.0], z: () => [-0.4, 1.5], pitch: 0.2 }, // inner wing, ahead of the gear door
+      { x: [0.95, 3.0], z: (x) => [5.1, srIn(x) - 0.15], pitch: 0.2 }, // and behind it, to the elevon
+      { x: [5.35, 8.0], z: (x) => [srLE(x) + 0.35, srOut(x) - 0.12], pitch: 0.2 }, // outer wing
+    ],
+    blades: [{ x: 0, z: -6.6, len: 0.55 }, { x: 0, z: 0.4, len: 0.45 }, { x: 0, z: 11.6, len: 0.35 }],
+    number: { height: 2.4, gap: 2.6 },
+    stencils: [
+      { text: "LANDING GEAR", at: [1.95, 1.42], h: 0.14, red: true },
+      { text: "NOSE GEAR", at: [0, -9.95], h: 0.12, red: true },
+      { text: "TIGOTEK", at: [0, -10.5], h: 0.18 },
+      { text: "JACK POINT", at: [2.3, 5.3], h: 0.11 },
+      { text: "FUEL", at: [1.5, 10.2], h: 0.1 },
+    ],
+  },
 };
 
 /* ------------------------------------------------------------------ */

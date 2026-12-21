@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ROOT } from "./mesh.mjs";
 
-const { STORY, sample, BREAK, PEEL, ROLLS, DARK, NETWORK_LEN } = await import(pathToFileURL(path.resolve(ROOT, process.env.R3_POSE || "src/pose.ts")).href);
+const { STORY, sample, BREAK, PEEL, ROLLS, CUT, DARK, NETWORK_LEN } = await import(pathToFileURL(path.resolve(ROOT, process.env.R3_POSE || "src/pose.ts")).href);
 const { JETS } = await import(pathToFileURL(path.resolve(ROOT, "src/jets.ts")).href);
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -129,10 +129,11 @@ test("before the bench the flight comes in close, then the four wingmen break ou
   for (let n = 1; n < 5; n++) assert.ok(left[n], `wingman ${n} is still in the picture half way through the lead's first roll`);
 });
 
-test("the lead comes on and twists: two whole rolls, each nearer; a half roll that takes some 30% of it out of the top; a last roll that fills the screen", () => {
-  // Fuad's note: the main jet becomes the biggest while twisting; one twist to a bigger jet, another nearer still
-  // with its details clear, a half twist that leaves some 70% of it in the picture, and the last twist very close.
-  const N = 400, endS = ROLLS[ROLLS.length - 1][1];
+test("the lead flies on up the picture and twists: one whole roll, then 70% of a second as it comes in close", () => {
+  // Fuad's note (round 5, his drawing on the Industries frame: a loop, then an arrow up out of the top): the rotation
+  // felt endless. One complete roll, then another that is 70% done when it goes, coming toward the screen, bigger,
+  // but moving forward. And its underside passes close, so it must be seen.
+  const N = 400, endS = DARK.to;
   let prev = breakAt(0);
   for (let i = 1; i <= N; i++) {
     const s = (endS * i) / N, p = breakAt(s), lead = p.jets[0], at = onScreen(p, lead.p), where = `${s.toFixed(3)} screens in`;
@@ -140,31 +141,33 @@ test("the lead comes on and twists: two whole rolls, each nearer; a half roll th
     assert.ok(Math.abs(lead.r[0]) < 1e-6 && Math.abs(lead.r[1]) < 1e-6, `${where}: the lead pitches or yaws`);
     // (the spline between keys leans a hair the other way as a roll begins: less than the degree of idle sway)
     assert.ok(lead.r[2] <= prev.jets[0].r[2] + Math.PI / 180, `${where}: the lead rolls back`);
+    // forward is up the picture: from its first roll on, the lead never drops back down it
+    if (s >= ROLLS[0][0]) assert.ok(at.y <= onScreen(prev, prev.jets[0].p).y + 1e-9, `${where}: the lead drops back down the picture`);
     prev = p;
   }
-  assert.deepEqual(ROLLS.map((r) => r[2]), [1, 1, 0.5, 1], "the rolls are one, one, a half and one");
-  assert.ok(Math.abs(breakAt(endS + 0.15).jets[0].r[2] + 3.5 * 2 * Math.PI) < 1e-3, "the lead does not end three and a half turns round");
-  ROLLS.forEach(([s0, s1], k) => {
-    // each roll is a roll of its own: between two the lead holds level, or inverted after the half
-    if (k > 0) assert.ok(s0 > ROLLS[k - 1][1], `roll ${k + 1} starts before roll ${k} ends`);
-    const a = size(breakAt(s0), 0), b = size(breakAt(s1), 0);
-    if (k !== 2) assert.ok(b > a * 1.15, `roll ${k + 1}: the lead grows only from ${a.toFixed(2)} to ${b.toFixed(2)} picture heights`);
-  });
-  assert.ok(size(breakAt(ROLLS[1][1]), 0) > 0.9, "after the second roll the lead is not close enough for its markings to read");
-  const half = breakAt(ROLLS[2][1]), e = ends(half, 0), centre = onScreen(half, half.jets[0].p);
-  const out = -e.nose.y / (e.tail.y - e.nose.y);
-  assert.ok(centre.y > 0.05 && out > 0.2 && out < 0.4, `after the half roll ${(out * 100).toFixed(0)}% of the lead is out of the top (its centre ${(centre.y * 100).toFixed(0)}% down)`);
-  assert.ok(size(breakAt(endS), 0) > 2, "the last roll does not fill the screen");
+  assert.deepEqual(ROLLS.map((r) => r[2]), [1, 1], "the rolls are not one whole roll and a second cut short");
+  assert.ok(ROLLS[1][0] > ROLLS[0][1], "the second roll starts before the first one ends");
+  assert.ok(Math.abs(breakAt((ROLLS[0][1] + ROLLS[1][0]) / 2).jets[0].r[2] + 2 * Math.PI) < 0.02, "between the rolls the lead is not level after one whole turn");
+  const turned = -breakAt(DARK.to).jets[0].r[2] / (2 * Math.PI);
+  assert.ok(Math.abs(turned - (1 + CUT)) < 0.01 && Math.abs(CUT - 0.7) < 1e-9, `the screen is black with the lead ${turned.toFixed(3)} turns round, not 1.7`);
+  const a = size(breakAt(ROLLS[0][0]), 0), b = size(breakAt(ROLLS[0][1]), 0), c = size(breakAt(DARK.to), 0);
+  assert.ok(b > a * 1.15 && c > b * 2, `the lead does not grow through its rolls: ${a.toFixed(2)}, ${b.toFixed(2)}, ${c.toFixed(2)} picture heights`);
+  // half way round the second roll it flies inverted, close, its underside to the camera, the screen not yet dark
+  const belly = ROLLS[1][0] + (ROLLS[1][1] - ROLLS[1][0]) / 2, under = breakAt(belly);
+  assert.ok(Math.abs(under.jets[0].r[2] + 3 * Math.PI) < 0.02 && size(under, 0) > 1.2 && under.fade < 0.3,
+    `inverted in the second roll the lead stands ${size(under, 0).toFixed(2)} picture heights, the screen ${(under.fade * 100).toFixed(0)}% dark`);
+  const end = ends(breakAt(DARK.to), 0);
+  assert.ok(end.nose.y < 0, "the lead's nose is still in the picture as the screen goes black: it has not flown on out of the top");
 });
 
-test("the last roll goes to black, and the bench comes up over the black", () => {
-  // The flight's end is the bench's own black: the lead's last roll is so close that it fills the screen, the
-  // screen goes dark while it turns, and the pinned frame lets go only once it is black.
+test("the second roll goes to black, and the bench comes up over the black", () => {
+  // The flight's end is the bench's own black: the screen goes dark while the lead, close, is still turning, and
+  // the pinned frame lets go only once it is black.
   const keys = STORY.network, last = lastKey(keys), endS = ((last - BREAK.from) * (NETWORK_LEN - 100)) / 100;
   assert.ok(last >= networkGone, `the network is keyed to ${last.toFixed(3)}, its frame is on screen to ${networkGone.toFixed(3)} (--len: ${networkLen})`);
   assert.equal(NETWORK_LEN, networkLen, "pose.ts and index.html give the network different lengths");
-  assert.ok(DARK.from < ROLLS[3][1] && DARK.to > ROLLS[3][1], "the screen does not go dark during the last roll");
-  assert.ok(size(breakAt(DARK.from), 0) > 1.5, "the lead is not close as the screen goes dark");
+  assert.ok(DARK.from > ROLLS[1][0] && DARK.to < ROLLS[1][1], "the screen does not go dark during the second roll");
+  assert.ok(size(breakAt(DARK.from), 0) > 1.2, "the lead is not close as the screen goes dark");
   assert.ok(tAt(DARK.to) <= 1, `the pinned frame lets go at ${tAt(DARK.to).toFixed(3)}, before the screen is black`);
   let prev = 0;
   for (let i = 0; i <= 600; i++) {

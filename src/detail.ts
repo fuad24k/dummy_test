@@ -13,7 +13,8 @@ import type { Livery, P2 } from "./livery";
  *  - engine exits in heat-stained metal with a sooted duct that glows from within, and dark intakes.
  */
 
-export type Sheets = { paint: THREE.Texture; struct: THREE.Texture; box: THREE.Vector4 };
+/** paintUnder and structUnder: the underside's own sheets, where the airframe has them (else null) */
+export type Sheets = { paint: THREE.Texture; struct: THREE.Texture; box: THREE.Vector4; paintUnder: THREE.Texture | null; structUnder: THREE.Texture | null };
 
 export type NozzleOpts = {
   /** engine axes in the jet frame: x, y */
@@ -70,6 +71,9 @@ export function applyDetail(mat: THREE.MeshPhysicalMaterial, o: DetailOpts): Det
     uStruct: { value: o.sheets?.struct ?? null },
     uDecalBox: { value: o.sheets?.box ?? new THREE.Vector4(0, 0, 1, 1) },
     uHasDecal: { value: o.sheets ? 1 : 0 },
+    uDecalUnder: { value: o.sheets?.paintUnder ?? null },
+    uStructUnder: { value: o.sheets?.structUnder ?? null },
+    uHasUnder: { value: o.sheets?.paintUnder && o.sheets.structUnder ? 1 : 0 },
     uSeam: { value: new THREE.Vector2(...o.seam) },
     uNoz: { value: [0, 1].map((i) => new THREE.Vector2(...(n.axes[i] ?? [0, 0]))) },
     uNozN: { value: Math.min(n.axes.length, 2) },
@@ -104,6 +108,7 @@ export function applyDetail(mat: THREE.MeshPhysicalMaterial, o: DetailOpts): Det
         /* glsl */ `#include <common>
         varying vec3 vL; varying vec3 vLN;
         uniform vec3 uCanopyTint; uniform sampler2D uDecal; uniform sampler2D uStruct; uniform vec4 uDecalBox; uniform float uHasDecal; uniform vec2 uSeam;
+        uniform sampler2D uDecalUnder; uniform sampler2D uStructUnder; uniform float uHasUnder;
         uniform vec2 uNoz[2]; uniform int uNozN; uniform float uNozZ; uniform vec2 uNozR; uniform float uNozWall; uniform vec4 uNozOut; uniform vec2 uNozLen; uniform float uNozKind; uniform float uNozPetals;
         uniform vec4 uIntake; uniform vec2 uIntakeZ; uniform float uIntakeKind; uniform float uIntakeShear;
         uniform sampler2D uFinTex; uniform vec4 uFin; uniform float uHasFin;
@@ -144,15 +149,18 @@ export function applyDetail(mat: THREE.MeshPhysicalMaterial, o: DetailOpts): Det
           // about 45 degrees (fuselage sides, canted fins) keeps the generic panels, so nothing smears down a fin
           float plan = smoothstep(0.45, 0.7, an.y) * uHasDecal;
           vec2 duv = vec2((vL.x - uDecalBox.x) / uDecalBox.z, 1.0 - (vL.z - uDecalBox.y) / uDecalBox.w);
-          vec3 sm = texture2D(uStruct, duv).rgb * uHasDecal;
+          // underneath, the underside's own sheet where the airframe has one: its doors and panels, no glass
+          float below = step(vLN.y, 0.0) * uHasUnder;
+          vec3 sm = mix(texture2D(uStruct, duv).rgb, texture2D(uStructUnder, duv).rgb, below) * uHasDecal;
           jetLine = max(grid * (1.0 - 0.65 * plan), sm.r * plan);
           // weather: faint streaks along the airflow
           float streak = dvn(vec2(q.x * 6.0, q.y * 0.5)) - 0.5;
           diffuseColor.rgb *= (0.95 + 0.09 * tone + 0.07 * streak) * (1.0 - 0.5 * jetLine) * (1.0 - 0.3 * sm.b * plan);
           roughnessFactor = clamp(roughnessFactor + (tone - 0.5) * 0.14 + streak * 0.1 + jetLine * 0.25 + sm.b * plan * 0.08, 0.04, 1.0);
 
-          // paint sheet, projected from above onto the upper surfaces
-          vec4 dc = texture2D(uDecal, duv) * uHasDecal * smoothstep(0.45, 0.6, vLN.y);
+          // paint sheets, projected from above onto the upper surfaces and from below onto the lower ones
+          vec4 dc = texture2D(uDecal, duv) * uHasDecal * smoothstep(0.45, 0.6, vLN.y)
+            + texture2D(uDecalUnder, duv) * uHasDecal * uHasUnder * smoothstep(0.45, 0.6, -vLN.y);
           diffuseColor.rgb = mix(diffuseColor.rgb, dc.rgb, dc.a * 0.92);
           roughnessFactor = mix(roughnessFactor, 0.55, dc.a);
           // near-black paint is the big number's steel black: polished metal, not flat paint
@@ -271,7 +279,7 @@ export function applyDetail(mat: THREE.MeshPhysicalMaterial, o: DetailOpts): Det
         "#include <lights_physical_fragment>\n#ifdef USE_CLEARCOAT\nmaterial.clearcoat *= jetCoat;\n#endif"
       );
   };
-  mat.customProgramCacheKey = () => "jet-detail-6";
+  mat.customProgramCacheKey = () => "jet-detail-7";
   return uniforms;
 }
 
@@ -383,6 +391,7 @@ type Plan = {
   mask: HTMLCanvasElement;
   inside: (x: number, z: number) => boolean;
   struct: THREE.Texture;
+  structUnder: THREE.Texture | null;
 };
 const plans = new Map<string, Plan>();
 
@@ -438,108 +447,135 @@ function planOf(tris: Tri[], o: SheetOpts): Plan {
     return ix >= 0 && iz >= 0 && ix < MW && iz < MH && cov[iz * MW + ix] > 0;
   };
 
-  // Structure sheet. Three independent channels, added with the "lighter" blend:
-  // red = seam, green = glass, blue = a shade darker.
-  const cv = document.createElement("canvas");
-  cv.width = W; cv.height = H;
-  const g = cv.getContext("2d")!;
-  g.fillStyle = "#000";
-  g.fillRect(0, 0, W, H);
   const lv = o.livery;
-  {
-    const px = (x: number) => (x - minX) * k;
-    const pz = (z: number) => (z - minZ) * k;
-    const trace = (pts: P2[], close = false) => {
-      g.beginPath();
-      pts.forEach(([x, z], i) => (i ? g.lineTo(px(x), pz(z)) : g.moveTo(px(x), pz(z))));
-      if (close) g.closePath();
-    };
-    const flip = (pts: P2[]): P2[] => pts.map(([x, z]) => [-x, z]);
-    /** both halves of a mirrored shape; a shape that starts and ends on the centreline becomes one */
-    const halves = (pts: P2[]): P2[][] => (pts[0][0] === 0 && pts[pts.length - 1][0] === 0 ? [[...pts, ...flip(pts).reverse()]] : [pts, flip(pts)]);
-    /** how far out the planform reaches at station z */
-    const edge = (z: number) => {
-      for (let x = maxX; x > 0; x -= 0.02) if (inside(x, z)) return x;
-      return 0;
-    };
-    g.globalCompositeOperation = "lighter";
-    g.lineJoin = "round";
-    g.lineCap = "butt";
+  /** A structure sheet: the top's, or the underside's (`under`) where the airframe has one of its own (the lead
+   *  rolls close past the camera and shows it). Three independent channels, added with the "lighter" blend:
+   *  red = seam, green = glass, blue = a shade darker. */
+  const sheet = (under: boolean): THREE.Texture => {
+    const cv = document.createElement("canvas");
+    cv.width = W; cv.height = H;
+    const g = cv.getContext("2d")!;
+    g.fillStyle = "#000";
+    g.fillRect(0, 0, W, H);
+    const below = under ? lv.under ?? null : null;
+    {
+      const px = (x: number) => (x - minX) * k;
+      const pz = (z: number) => (z - minZ) * k;
+      const trace = (pts: P2[], close = false) => {
+        g.beginPath();
+        pts.forEach(([x, z], i) => (i ? g.lineTo(px(x), pz(z)) : g.moveTo(px(x), pz(z))));
+        if (close) g.closePath();
+      };
+      const flip = (pts: P2[]): P2[] => pts.map(([x, z]) => [-x, z]);
+      /** both halves of a mirrored shape; a shape that starts and ends on the centreline becomes one */
+      const halves = (pts: P2[]): P2[][] => (pts[0][0] === 0 && pts[pts.length - 1][0] === 0 ? [[...pts, ...flip(pts).reverse()]] : [pts, flip(pts)]);
+      /** how far out the planform reaches at station z */
+      const edge = (z: number) => {
+        for (let x = maxX; x > 0; x -= 0.02) if (inside(x, z)) return x;
+        return 0;
+      };
+      g.globalCompositeOperation = "lighter";
+      g.lineJoin = "round";
+      g.lineCap = "butt";
 
-    // blue: tinted areas, and the wedges along the edges
-    for (const t of lv.tints) for (const poly of halves(t.pts)) {
-      g.fillStyle = `rgba(0,0,255,${t.k})`;
-      trace(poly, true);
-      g.fill();
-    }
-    const teeth: P2[][] = [];
-    for (const s of lv.saws) {
-      const n = Math.max(1, Math.round((s.z1 - s.z0) / s.pitch));
-      const step = (s.z1 - s.z0) / n;
-      for (let i = 0; i < n; i++) {
-        const za = s.z0 + i * step, zb = za + step, zm = (za + zb) / 2;
-        const ea = edge(za), eb = edge(zb), em = edge(zm);
-        if (!ea || !eb || !em) continue;
-        teeth.push([[ea + 0.1, za], [eb + 0.1, zb], [em - s.depth, zm]]);
+      // blue: tinted areas, and the wedges along the edges
+      for (const t of lv.tints) for (const poly of halves(t.pts)) {
+        g.fillStyle = `rgba(0,0,255,${t.k})`;
+        trace(poly, true);
+        g.fill();
       }
-    }
-    for (const t of teeth) for (const poly of [t, flip(t)]) {
-      g.fillStyle = "rgba(0,0,255,0.55)";
-      trace(poly, true);
-      g.fill();
-    }
+      const teeth: P2[][] = [];
+      for (const s of lv.saws) {
+        const n = Math.max(1, Math.round((s.z1 - s.z0) / s.pitch));
+        const step = (s.z1 - s.z0) / n;
+        for (let i = 0; i < n; i++) {
+          const za = s.z0 + i * step, zb = za + step, zm = (za + zb) / 2;
+          const ea = edge(za), eb = edge(zb), em = edge(zm);
+          if (!ea || !eb || !em) continue;
+          teeth.push([[ea + 0.1, za], [eb + 0.1, zb], [em - s.depth, zm]]);
+        }
+      }
+      for (const t of teeth) for (const poly of [t, flip(t)]) {
+        g.fillStyle = "rgba(0,0,255,0.55)";
+        trace(poly, true);
+        g.fill();
+      }
 
-    // green: glass
-    g.fillStyle = "rgb(0,255,0)";
-    for (const pane of lv.glass) for (const poly of halves(pane)) {
-      trace(poly, true);
-      g.fill();
-    }
-    // frames cross the glass as skin: take the green out along them
-    g.globalCompositeOperation = "multiply";
-    g.strokeStyle = "rgb(255,0,255)";
-    g.lineWidth = Math.max(2, 0.07 * k);
-    for (const f of lv.frames) {
-      trace(f);
-      g.stroke();
-    }
-    g.globalCompositeOperation = "lighter";
+      // blue, underneath: corrugated skin, a fine line along the airflow every `pitch` metres
+      if (below) {
+        g.strokeStyle = "rgba(0,0,255,0.2)";
+        g.lineWidth = Math.max(1, 0.03 * k);
+        for (const c of below.corr) for (let x = c.x[0]; x <= c.x[1] + 1e-6; x += c.pitch) {
+          const [z0, z1] = c.z(x);
+          if (z1 <= z0) continue;
+          for (const sx of [x, -x]) {
+            trace([[sx, z0], [sx, z1]]);
+            g.stroke();
+          }
+        }
+      }
 
-    // red: seams
-    g.strokeStyle = "rgb(255,0,0)";
-    g.lineWidth = Math.max(1.6, 0.04 * k);
-    for (const line of lv.lines) for (const part of [line, flip(line)]) {
-      trace(part);
-      g.stroke();
-    }
-    for (const line of lv.solo) {
-      trace(line);
-      g.stroke();
-    }
-    for (const p of lv.panels) for (const poly of halves(p)) {
-      trace(poly, true);
-      g.stroke();
-    }
-    for (const pane of lv.glass) for (const poly of halves(pane)) {
-      trace(poly, true);
-      g.stroke();
-    }
-    g.strokeStyle = "rgba(255,0,0,0.6)";
-    g.lineWidth = Math.max(1.2, 0.02 * k);
-    for (const t of teeth) for (const poly of [t, flip(t)]) {
-      // the two inner sides of each wedge; its base is the edge itself
-      trace([poly[0], poly[2], poly[1]]);
-      g.stroke();
-    }
-    g.globalCompositeOperation = "source-over";
-  }
-  const struct = new THREE.CanvasTexture(cv);
-  struct.colorSpace = THREE.NoColorSpace;
-  struct.anisotropy = 8;
-  struct.generateMipmaps = true;
-  struct.minFilter = THREE.LinearMipmapLinearFilter;
+      // green: glass, on the top only
+      if (!below) {
+        g.fillStyle = "rgb(0,255,0)";
+        for (const pane of lv.glass) for (const poly of halves(pane)) {
+          trace(poly, true);
+          g.fill();
+        }
+        // frames cross the glass as skin: take the green out along them
+        g.globalCompositeOperation = "multiply";
+        g.strokeStyle = "rgb(255,0,255)";
+        g.lineWidth = Math.max(2, 0.07 * k);
+        for (const f of lv.frames) {
+          trace(f);
+          g.stroke();
+        }
+        g.globalCompositeOperation = "lighter";
+      }
 
-  const plan: Plan = { box: new THREE.Vector4(minX, minZ, sx, sz), k, W, H, mask, inside, struct };
+      // red: seams
+      g.strokeStyle = "rgb(255,0,0)";
+      g.lineWidth = Math.max(1.6, 0.04 * k);
+      for (const line of lv.lines) for (const part of [line, flip(line)]) {
+        trace(part);
+        g.stroke();
+      }
+      for (const line of lv.solo) {
+        trace(line);
+        g.stroke();
+      }
+      for (const p of below ? below.panels : lv.panels) for (const poly of halves(p)) {
+        trace(poly, true);
+        g.stroke();
+      }
+      if (below) for (const line of below.lines) for (const part of [line, flip(line)]) {
+        trace(part);
+        g.stroke();
+      }
+      else for (const pane of lv.glass) for (const poly of halves(pane)) {
+        trace(poly, true);
+        g.stroke();
+      }
+      g.strokeStyle = "rgba(255,0,0,0.6)";
+      g.lineWidth = Math.max(1.2, 0.02 * k);
+      for (const t of teeth) for (const poly of [t, flip(t)]) {
+        // the two inner sides of each wedge; its base is the edge itself
+        trace([poly[0], poly[2], poly[1]]);
+        g.stroke();
+      }
+      g.globalCompositeOperation = "source-over";
+    }
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.anisotropy = 8;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    return tex;
+  };
+  const struct = sheet(false);
+  const structUnder = lv.under ? sheet(true) : null;
+
+  const plan: Plan = { box: new THREE.Vector4(minX, minZ, sx, sz), k, W, H, mask, inside, struct, structUnder };
   plans.set(o.key, plan);
   return plan;
 }
@@ -620,7 +656,109 @@ export function makeSheets(tris: Tri[], o: SheetOpts): Sheets {
   paint.anisotropy = 8;
   paint.generateMipmaps = true;
   paint.minFilter = THREE.LinearMipmapLinearFilter;
-  return { paint, struct: plan.struct, box: plan.box };
+  const paintUnder = o.livery.under ? underPaint(o, plan) : null;
+  return { paint, struct: plan.struct, box: plan.box, paintUnder, structUnder: plan.structUnder };
+}
+
+/** Red for the edges of the landing gear doors and the warnings beside them, as on a real airframe's underside. */
+const WARN = "rgba(176,36,30,0.92)";
+/** Fastener heads and antennas: near black, which the shader reads as polished dark metal. */
+const IRON = "rgba(22,24,28,0.62)";
+
+/**
+ * The underside's paint, read from below (everything is drawn mirrored across the centreline, so that it reads true
+ * when the aircraft is inverted): the number as on the top, the gear doors edged in red, a row of fasteners inside
+ * every door and panel, blade antennas, and small stencils.
+ */
+function underPaint(o: SheetOpts, plan: Plan): THREE.Texture {
+  const below = o.livery.under!;
+  const { k, W, H } = plan;
+  const minX = plan.box.x, minZ = plan.box.y;
+  const px = (x: number) => (x - minX) * k;
+  const pz = (z: number) => (z - minZ) * k;
+  const cv = document.createElement("canvas");
+  cv.width = W; cv.height = H;
+  const g = cv.getContext("2d")!;
+  /** a panel's box in plan, both halves of it: one box across the spine for a panel that starts on it */
+  const boxes = (pts: P2[]): [number, number, number, number][] => {
+    const xs = pts.map((p) => p[0]), zs = pts.map((p) => p[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+    return x0 === 0 ? [[-x1, x1, z0, z1]] : [[x0, x1, z0, z1], [-x1, -x0, z0, z1]];
+  };
+
+  // the number, where the top has it
+  if (o.number) {
+    const n = { ...o.number, ...below.number };
+    const unit = (n.height / 1.5) * k;
+    g.save();
+    g.translate(px(0), pz(n.z));
+    g.scale(-1, 1);
+    drawStencil(g, n.text, n.height * k, NUMBER_PAINT, n.gap === undefined ? 0.26 : (n.gap * k) / unit);
+    g.restore();
+  }
+
+  // the gear doors, edged in red just inside their seams
+  g.strokeStyle = WARN;
+  g.lineWidth = Math.max(1.5, 0.045 * k);
+  for (const d of below.gear) for (const [x0, x1, z0, z1] of boxes(d)) g.strokeRect(px(x0 + 0.08), pz(z0 + 0.08), (x1 - x0 - 0.16) * k, (z1 - z0 - 0.16) * k);
+
+  // fasteners: a row of heads all round the inside of each door and panel
+  g.fillStyle = IRON;
+  const r = Math.max(0.7, 0.016 * k);
+  for (const p of below.panels) for (const [x0, x1, z0, z1] of boxes(p)) {
+    const a = 0.05, step = 0.13;
+    const run = (ax: number, az: number, bx: number, bz: number) => {
+      const n = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / step));
+      for (let i = 0; i < n; i++) {
+        g.beginPath();
+        g.arc(px(ax + ((bx - ax) * i) / n), pz(az + ((bz - az) * i) / n), r, 0, Math.PI * 2);
+        g.fill();
+      }
+    };
+    run(x0 + a, z0 + a, x1 - a, z0 + a);
+    run(x1 - a, z0 + a, x1 - a, z1 - a);
+    run(x1 - a, z1 - a, x0 + a, z1 - a);
+    run(x0 + a, z1 - a, x0 + a, z0 + a);
+  }
+
+  // blade antennas: dark slivers along the airflow, with a lit edge
+  for (const b of below.blades) for (const x of b.x === 0 ? [0] : [b.x, -b.x]) {
+    const w = 0.08, x0 = px(x - w / 2), z0 = pz(b.z - b.len / 2);
+    g.fillStyle = "rgba(12,13,16,0.96)";
+    g.beginPath();
+    g.roundRect(x0, z0, w * k, b.len * k, (w * k) / 2);
+    g.fill();
+    g.fillStyle = "rgba(205,210,216,0.35)";
+    g.fillRect(x0, z0 + 0.1 * k, Math.max(1, 0.015 * k), (b.len - 0.2) * k);
+  }
+
+  // stencils: small type, top toward the nose, on both sides unless on the centreline
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  for (const st of below.stencils) for (const x of st.at[0] === 0 ? [0] : [st.at[0], -st.at[0]]) {
+    g.save();
+    g.translate(px(x), pz(st.at[1]));
+    g.scale(-1, 1);
+    g.font = `500 ${Math.max(7, st.h * k)}px ${FACE}`;
+    g.fillStyle = st.red ? WARN : PAINT;
+    g.fillText(st.text, 0, 0);
+    g.restore();
+  }
+
+  // clip to the outline, pulled in a little so paint never touches an edge
+  g.globalCompositeOperation = "destination-in";
+  g.filter = `blur(${Math.max(1, 0.04 * k)}px)`;
+  g.imageSmoothingEnabled = true;
+  g.drawImage(plan.mask, 0, 0, W, H);
+  g.filter = "none";
+  g.globalCompositeOperation = "source-over";
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  return tex;
 }
 
 /**

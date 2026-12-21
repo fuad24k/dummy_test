@@ -4,7 +4,8 @@ import { Raycaster, Vector2, Vector3 } from "three";
 import { Stage, ZONES } from "./scene";
 import { Globe } from "./globe";
 import { groundY } from "./terrain";
-import { STORY, SOLO, NETWORK_BEATS, sample, type Pose, type V3 } from "./pose";
+import { STORY, SOLO, NETWORK_BEATS, breakScreens, sample, type Pose, type V3 } from "./pose";
+import { flight, installSound } from "./sound";
 import { installGate } from "./gate";
 import { JETS, LEAD_CALLOUTS } from "./jets";
 import { framePose, placeLabels, safeFrame, soloPlace, type Box, type Screen, type Solo } from "./frame";
@@ -337,6 +338,7 @@ const ftitle = $("#formation .big"), fstate = $("#formation .statement");
 // Light smoothing: the page answers the wheel at once and settles in a few frames.
 const lenis = new Lenis({ lerp: 0.14, smoothWheel: !reduced, wheelMultiplier: 1.2, touchMultiplier: 1.4 });
 installGate((x, y, slop) => stage.hitsCockpit(x, y, slop), { onOpen: () => lenis.stop(), onClose: () => lenis.start() });
+installSound(document.querySelector<HTMLButtonElement>("#sound-btn"));
 lenis.stop();
 if (import.meta.env.DEV) {
   Object.assign(window, {
@@ -375,6 +377,7 @@ function frame(now: number) {
   const story = STORY[active.id];
   const showStage = !!story;
   canvas.style.visibility = showStage ? "visible" : "hidden";
+  if (!story) flight(null);
   let pose: Pose | null = null;
   let t = 0;
   if (story) {
@@ -385,6 +388,8 @@ function frame(now: number) {
     const shot = framePose(sample(story, t + exitOf(active), active.id), active.id, t, screen, HULLS, solo ?? null);
     pose = shot.pose;
     stage.apply(pose, shot.lens);
+    // a rush of air just before each of the lead's rolls (src/sound.ts)
+    flight(active.id === "network" ? breakScreens(t + exitOf(active)) : null);
     stage.render();
   }
   const dt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000));

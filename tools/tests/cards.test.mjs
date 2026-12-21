@@ -2,6 +2,7 @@
 //   node --test tools/tests/
 // Note 6 of round 3: a picture made for each card's own subject, in the site's palette, with the card's words
 // readable on it. The pictures are drawn by tools/build-cards.mjs; this file holds what it wrote to the page.
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,7 +10,7 @@ import path from "node:path";
 import sharp from "sharp";
 import { ROOT, DIR, NAMES, SHAPES, outFile } from "../build-cards.mjs";
 
-const { CARDS } = await import(path.resolve(ROOT, "src/content.ts"));
+const { CARDS } = await import(pathToFileURL(path.resolve(ROOT, "src/content.ts")).href);
 const css = fs.readFileSync(path.join(ROOT, "src", "style.css"), "utf8");
 const main = fs.readFileSync(path.join(ROOT, "src", "main.ts"), "utf8");
 

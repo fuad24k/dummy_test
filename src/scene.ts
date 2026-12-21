@@ -161,10 +161,10 @@ export class Jet {
     this.ready = true;
   }
 
-  update(time: number, burn: number, blueprint: number) {
+  update(time: number, burn: number, blueprint: number, glare = 0) {
     // the fire inside each engine follows the throttle, with the flicker of a real flame
     const fire = burn * (0.92 + 0.08 * Math.sin(time * 31) * Math.sin(time * 17.3));
-    for (const d of this.detail) d.uBurn.value = fire;
+    for (const d of this.detail) { d.uBurn.value = fire; d.uGlare.value = glare; }
     for (const f of this.flames) f.update(time, burn);
     this.edgeMat.opacity = blueprint * 0.55;
     const on = blueprint > 0.01;
@@ -632,7 +632,7 @@ export class Stage {
       j.group.position.set(f.p.x + side * c + fore * sn, f.p.y + bob, f.p.z - side * sn + fore * c);
       j.group.rotation.set(f.r.x + pitch, f.r.y, f.r.z + roll + bank, "YXZ");
       j.group.visible = jp.v > 0.01;
-      j.update(t, p.burn, p.blueprint);
+      j.update(t, p.burn, p.blueprint, i === 0 ? p.glare : 0);
     });
 
     // fly: slide the ground under the formation along the lead's heading
@@ -737,6 +737,9 @@ export class Stage {
 
   /** Render a still of a pose into an object URL, for cards and the footer. */
   private stillGround = 1;
+  /** Where the lead's flames start and end in the last still, as fractions of its width and height, and its
+   *  nozzles' radius as a fraction of the width: a page draws the flames live over the picture there. */
+  stillPlumes: { x: number; y: number; ex: number; ey: number; r: number }[] = [];
   async still(p: Pose, w: number, h: number, transparent = false): Promise<string> {
     this.live = false;
     this.stillGround = transparent ? 0 : 1;
@@ -746,6 +749,17 @@ export class Stage {
     this.camera.aspect = w / h;
     this.apply(p);
     this.camera.updateProjectionMatrix();
+    this.camera.updateMatrixWorld();
+    const lead = this.jets[0];
+    lead.group.updateMatrixWorld(true);
+    const at = (x: number, y: number, z: number) => {
+      const v = new THREE.Vector3(x, y, z).applyMatrix4(lead.group.matrixWorld).project(this.camera);
+      return [(v.x + 1) / 2, (1 - v.y) / 2];
+    };
+    this.stillPlumes = lead.exits.map((e) => {
+      const [x, y] = at(e.x, e.y, e.z), [ex, ey] = at(e.x, e.y, e.z + lead.spec.plume), [rx] = at(e.x + lead.spec.nozzleR[0], e.y, e.z);
+      return { x, y, ex, ey, r: Math.abs(rx - x) };
+    });
     const bg = this.scene.background;
     this.renderer.setClearColor(INK, transparent ? 0 : 1);
     this.renderer.setRenderTarget(target);

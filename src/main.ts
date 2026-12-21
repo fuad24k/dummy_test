@@ -4,7 +4,7 @@ import { Raycaster, Vector2, Vector3 } from "three";
 import { Stage, ZONES } from "./scene";
 import { Globe } from "./globe";
 import { groundY } from "./terrain";
-import { STORY, SOLO, sample, type Pose, type V3 } from "./pose";
+import { STORY, SOLO, NETWORK_BEATS, sample, type Pose, type V3 } from "./pose";
 import { installGate } from "./gate";
 import { JETS, LEAD_CALLOUTS } from "./jets";
 import { framePose, placeLabels, safeFrame, soloPlace, type Box, type Screen, type Solo } from "./frame";
@@ -40,6 +40,8 @@ if (import.meta.env.DEV) Object.assign(window, { stage, __globe: globe });
 
 /* ---------------- static content ---------------- */
 const cardsEl = $("#cards");
+/** The north-east arrow, drawn: the ↗ character is shown as a coloured emoji on iPhones (style.css, svg.ne). */
+const ARROW = `<svg class="ne" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 9 9 3M4.2 3H9v4.8" /></svg>`;
 // Each card has its own picture in two shapes: upright for a column card, wide for a card that is wider than tall
 // (the first card on a wide screen; every card where one column is 540 px or wider, up to the 820 px breakpoint).
 const cardSet = (name: string, shape: "tall" | "wide") =>
@@ -54,7 +56,7 @@ CARDS.forEach((c, i) => {
     ? `<source media="(min-width: 821px)" srcset="${cardSet(c.img, "wide")}" sizes="min(822px, 64vw)" /><source media="(min-width: 540px)" srcset="${cardSet(c.img, "wide")}" sizes="calc(100vw - 40px)" />`
     : `<source media="(min-width: 540px) and (max-width: 820px)" srcset="${cardSet(c.img, "wide")}" sizes="calc(100vw - 40px)" />`;
   const img = `<img src="images/cards/${c.img}-tall-880.webp" srcset="${cardSet(c.img, "tall")}" sizes="(max-width: 820px) calc(100vw - 40px), min(404px, 31vw)" width="880" height="1000" alt="" loading="lazy" decoding="async" data-card="${c.img}" />`;
-  a.innerHTML = `<picture>${wide}${img}</picture><span class="num mono">0${i + 1}</span><span class="go" aria-hidden="true">↗</span><h3>${c.title}</h3><p>${c.text}</p>`;
+  a.innerHTML = `<picture>${wide}${img}</picture><span class="num mono">0${i + 1}</span><span class="go" aria-hidden="true">${ARROW}</span><h3>${c.title}</h3><p>${c.text}</p>`;
   cardsEl.appendChild(a);
 });
 $("#country-list").innerHTML = COUNTRIES.map((c) => `<li>${c.name}</li>`).join("");
@@ -538,7 +540,7 @@ function frame(now: number) {
     const tt = active === sec ? t : y < sec.top ? -1 : 2;
     const n = beats.length;
     beats.forEach((b, i) => {
-      const a = i / n, e = (i + 1) / n;
+      const a = id === "network" ? NETWORK_BEATS[i] : i / n, e = id === "network" ? NETWORK_BEATS[i + 1] : (i + 1) / n;
       const o = band(tt, a + 0.02, a + 0.06, e - 0.05, e - 0.01) * (active === sec && pose ? pose.copy : 1);
       b.style.opacity = String(o);
       b.style.transform = `translateY(${(1 - clamp((tt - a - 0.02) / 0.04)) * 24}px)`;
@@ -593,7 +595,7 @@ function frame(now: number) {
       // a region left of the middle is named on its left, one on the right on its right: the names open outward
       return z.x < 0 ? [...L, ...mid, ...R, ...far] : [...R, ...mid, ...L, ...far];
     });
-    const beat = words[t < 0.5 ? "network-0" : "network-1"] ?? [];
+    const beat = words[t < NETWORK_BEATS[1] ? "network-0" : "network-1"] ?? [];
     zoneSet.update(cands, want, [...jetBoxes.flat(), ...beat, ...nodes], inFrame, dt, undefined, sizes);
   } else zoneSet.hide();
 
@@ -628,8 +630,20 @@ async function makeStills() {
   const base = sample(STORY.formation, 1);
   const lead = sample(STORY.specs, 0.6);
   const S = (o: Partial<Pose>): Pose => ({ ...base, rings: 0, rays: 0, fade: 0, grid: 0, scan: 0, life: 0, ...o });
-  // the lead from straight above, whole: 27 m across and 45 m from ahead of its nose to the end of its flames
-  $<HTMLImageElement>("#footer-img").src = await stage.still(S({ ...lead, cam: [0, 84, 4.51], look: [0, 0, 4.5], up: [0, 0, -1], burn: 0.9, cloud: 0, life: 0, solo: 0, fit: 0 }), 900, 1500, true);
+  // the lead from straight above, whole: 27 m across and 45 m from ahead of its nose to the end of its flames. The
+  // still holds the airframe with its engines lit but no flame behind them (a throttle under FLAME_FROM); the
+  // flames are drawn live over it, where the still says they start (style.css, .burn), so they flicker.
+  const img = $<HTMLImageElement>("#footer-img");
+  img.src = await stage.still(S({ ...lead, cam: [0, 84, 4.51], look: [0, 0, 4.5], up: [0, 0, -1], burn: 0.25, cloud: 0, life: 0, solo: 0, fit: 0 }), 900, 1500, true);
+  for (const f of stage.stillPlumes) {
+    // the picture is 3 wide to 5 tall: the flame's run in fifths of its height (the plume's hot part, 0.8 of its
+    // length, clear of the line under it), and its lean off straight down
+    const dx = (f.ex - f.x) * 3 * 0.8, dy = (f.ey - f.y) * 5 * 0.8;
+    const el = document.createElement("i");
+    el.className = "burn";
+    el.style.cssText = `--x: ${f.x}; --y: ${f.y}; --w: ${2.1 * f.r}; --l: ${Math.hypot(dx, dy) / 5}; --a: ${(-Math.atan2(dx, dy) * 180) / Math.PI}deg`;
+    img.parentElement!.append(el);
+  }
 }
 
 /* ---------------- go ---------------- */

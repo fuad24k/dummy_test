@@ -2,13 +2,14 @@
 //   node --test tools/tests/
 // R3_MODELS and R3_JETS point the suite at another build's models or specs (how each check was shown to fail on
 // the build before it: see the commit message).
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { jetFrame, rayHit, topAt, openEdges, distanceTo, ROOT } from "./mesh.mjs";
 
 const MODELS = path.resolve(ROOT, process.env.R3_MODELS || "public/models");
-const { JETS, LEAD_CALLOUTS } = await import(path.resolve(ROOT, process.env.R3_JETS || "src/jets.ts"));
+const { JETS, LEAD_CALLOUTS } = await import(pathToFileURL(path.resolve(ROOT, process.env.R3_JETS || "src/jets.ts")).href);
 const spec = (key) => JETS.find((j) => j.key === key);
 const cache = new Map();
 const model = (key) => {

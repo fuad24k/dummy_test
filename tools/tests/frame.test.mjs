@@ -1,15 +1,16 @@
 // Every frame right on every screen (note 8 of round 3): the framing in src/frame.ts, run here exactly as the page
 // runs it, for every screen size the site is checked on.
 //   node --test tools/tests/frame.test.mjs
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import * as THREE from "three";
 import { ROOT } from "./mesh.mjs";
 
-const { STORY, SOLO, sample, BREAK } = await import(path.resolve(ROOT, "src/pose.ts"));
-const { JETS } = await import(path.resolve(ROOT, "src/jets.ts"));
-const { framePose, hullPoints, project, pullBack, safeFrame, soloPlace, placeLabels, globeDistance, GLOBE_REACH } = await import(path.resolve(ROOT, "src/frame.ts"));
+const { STORY, SOLO, sample, BREAK } = await import(pathToFileURL(path.resolve(ROOT, "src/pose.ts")).href);
+const { JETS } = await import(pathToFileURL(path.resolve(ROOT, "src/jets.ts")).href);
+const { framePose, hullPoints, project, pullBack, safeFrame, soloPlace, placeLabels, globeDistance, GLOBE_REACH } = await import(pathToFileURL(path.resolve(ROOT, "src/frame.ts")).href);
 
 const HULLS = JETS.map((j) => j.boxes);
 /** The screens of tools/tests/browser/lib.mjs: phones, the fold, tablets (both ways up), desktops. */
@@ -135,7 +136,8 @@ test("nothing jumps: from one step of scroll to the next the picture moves a lit
       const lead = shot.pose.jets[0];
       const a = project(shot.pose, s, lead.p, shot.lens), b = project(shot.pose, s, [lead.p[0] + 1, lead.p[1], lead.p[2] - 1], shot.lens);
       const now = { x: a.x, y: a.y, scale: Math.hypot(b.x - a.x, b.y - a.y), at: `${id} ${t.toFixed(4)}` };
-      // (the break at the end of the network runs at 1500 m per chapter: the lead is meant to cross the screen there)
+      // (the break at the end of the network moves fast on purpose: the wingmen fly out of the picture and the lead
+      // comes up to the camera)
       if (prev && !(id === "network" && t > BREAK.from)) {
         const move = Math.hypot(now.x - prev.x, now.y - prev.y) / s.h, zoom = Math.abs(Math.log(now.scale / prev.scale));
         if (move > 0.025 || zoom > 0.04) jumps.push(`${prev.at} to ${now.at}: the lead moves ${(move * 100).toFixed(1)}% of the screen, scale x${(now.scale / prev.scale).toFixed(2)}`);

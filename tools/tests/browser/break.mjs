@@ -1,13 +1,16 @@
 // On-screen check of the way out of the network chapter. Needs the site running (see lib.mjs).
 //   node tools/tests/browser/break.mjs [device,device]
 //
-// Fuad's note 4: between the Industries frame and the bench the lead flies straight on while the four wingmen peel
-// off sideways in banking arcs, scrubbed by the scroll, and no frame is empty and black. Checked on the real page:
+// Fuad's round 4 note: between the Industries frame and the bench the flight comes in close and large, the four
+// wingmen break out to the sides, and the lead twists on toward the camera (a roll, a nearer roll, a half roll that
+// takes some 30% of it out of the top, a last roll that fills the screen) and the screen goes black under the bench.
+// Checked on the real page:
 // 1. the Industries frame still shows its words; once the break starts they are gone and the ticker keeps its name;
-// 2. step by step through the break the lead stays on the centre line and climbs the picture, every wingman moves
-//    outward and is banked into its own turn;
-// 3. the last pinned frame and the frames while the bench comes up are pictures, not black, with the lead above the
-//    bench's edge; nothing of the old frame (flight log, labels) lies over the bench;
+// 2. the lead stays on the centre line and grows at every step of the approach; every wingman moves outward, turned
+//    and banked into its turn, and is out of the picture before the lead's first roll is half done;
+// 3. the lead's rolls come out where they should and it grows through them; on a wide screen the half roll leaves
+//    its nose out of the top; the pinned frame lets go only once the screen is black, and nothing of the old frame
+//    (flight log, labels) lies over the bench;
 // 4. the ticker never falls back to a chapter's own name at the end of a chapter that has beats.
 import { launch, open, go, device, recorder } from "./lib.mjs";
 
@@ -40,7 +43,11 @@ const look = (page) =>
       fade: num(document.querySelector("#fade")),
       stage: getComputedStyle(document.querySelector("#stage")).visibility,
       bright: n ? sum / n : 0,
-      jets: st.jets.map((j, i) => ({ ...st.projectJet(i, [0, 0, 0]), roll: j.group.rotation.z, yaw: j.group.rotation.y, x3: j.group.position.x })),
+      jets: st.jets.map((j, i) => {
+        // nose and tail ends, in the jet's own metres (src/jets.ts lengths): how long it stands in the picture
+        const L = [32.74, 18.92, 18.92, 18.92, 18.92][i] / 2, n = st.projectJet(i, [0, 0, -L]), t = st.projectJet(i, [0, 0, L]);
+        return { ...st.projectJet(i, [0, 0, 0]), nose: n.y, len: Math.hypot(n.x - t.x, n.y - t.y), roll: j.group.rotation.z, yaw: j.group.rotation.y, x3: j.group.position.x, on: j.group.visible };
+      }),
     };
   });
 
@@ -48,11 +55,13 @@ for (const name of names) {
   const d = device(name);
   const page = await open(browser, d);
   const tag = (s) => `${d.name}: ${s}`;
-  const { from, gone } = await page.evaluate(async () => {
+  const { from, per, gone } = await page.evaluate(async () => {
     const { BREAK } = await import("/src/pose.ts");
     const el = document.querySelector("#network"), vh = document.querySelector("#stage").clientHeight;
-    return { from: BREAK.from, gone: el.offsetHeight / (el.offsetHeight - vh) };
+    return { from: BREAK.from, per: (el.offsetHeight - vh) / vh, gone: el.offsetHeight / (el.offsetHeight - vh) };
   });
+  // the break is paced in screens of scroll (src/pose.ts): s screens into it, as the chapter's progress
+  const at = (s) => from + s / per;
 
   // 1. the words
   await go(page, { id: "network", t: from - 0.06 }, 1200);
@@ -60,46 +69,56 @@ for (const name of names) {
   rec.check(tag("the Industries frame shows its title and its labels"), before.beats[1] > 0.9 && before.tags.filter((o) => o > 0.9).length >= 2 && before.ticker === "Industries",
     `title ${before.beats[1].toFixed(2)}, ${before.tags.filter((o) => o > 0.9).length} labels, ticker ${before.ticker}`);
 
-  // 2. the break, step by step
+  // 2. the approach and the break, step by step (screens into the break)
   const steps = [];
-  for (const t of [from + 0.04, from + 0.08, from + 0.12, from + 0.16, from + 0.2, 1]) {
-    await go(page, { id: "network", t }, 1100);
-    steps.push({ t, ...(await look(page)) });
+  for (const s of [0.3, 0.55, 0.8, 0.9, 1.0, 1.1]) {
+    await go(page, { id: "network", t: at(s) }, 1100);
+    steps.push({ s, ...(await look(page)) });
   }
-  const s0 = steps[0];
   rec.check(tag("once the break starts the words are gone"), steps.every((s) => s.beats.every((o) => o < 0.02) && s.tags.every((o) => o < 0.02) && s.tele < 0.02),
     `largest opacity left: title ${Math.max(...steps.flatMap((s) => s.beats)).toFixed(2)}, label ${Math.max(...steps.flatMap((s) => s.tags)).toFixed(2)}, flight log ${Math.max(...steps.map((s) => s.tele)).toFixed(2)}`);
   rec.check(tag("the ticker keeps the beat's name through the break"), steps.every((s) => s.ticker === "Industries"), steps.map((s) => s.ticker).join(", "));
-  rec.check(tag("the lead stays on the centre line"), steps.every((s) => Math.abs(s.jets[0].x - s.w / 2) < s.w * 0.01 && Math.abs(s.jets[0].roll) < 0.05),
+  rec.check(tag("the lead stays on the centre line"), steps.every((s) => Math.abs(s.jets[0].x - s.w / 2) < s.w * 0.01),
     `furthest off centre ${Math.max(...steps.map((s) => Math.abs(s.jets[0].x - s.w / 2))).toFixed(1)} px`);
-  rec.check(tag("the lead climbs the picture at every step"), steps.every((s, i) => i === 0 || s.jets[0].y < steps[i - 1].jets[0].y - 2),
-    steps.map((s) => Math.round(s.jets[0].y)).join(" > "));
-  // The outer pair goes first; the inner pair flies on 45 m before it turns, so at the first step it is still
-  // straight. From the second step on all four are in their turns.
+  rec.check(tag("the flight comes nearer at every step of the approach"), steps.every((s, i) => i === 0 || s.jets[0].len > steps[i - 1].jets[0].len + 2),
+    steps.map((s) => Math.round(s.jets[0].len)).join(" < ") + " px long");
   const deg = (r) => Math.round((r * 180) / Math.PI);
-  rec.check(tag("the outer pair breaks first"), [3, 4].every((n) => Math.abs(s0.jets[n].yaw) > 0.08) && [1, 2].every((n) => Math.abs(s0.jets[n].yaw) < 0.03),
-    `at the first step the wingmen are turned ${[1, 2, 3, 4].map((n) => deg(s0.jets[n].yaw)).join(", ")} degrees`);
   for (let n = 1; n < 5; n++) {
-    const side = Math.sign(s0.jets[n].x3);
-    rec.check(tag(`wingman ${n} moves outward at every step of its turn`), steps.every((s, i) => i < 2 || (s.jets[n].x3 - steps[i - 1].jets[n].x3) * side > 1),
-      steps.map((s) => Math.round(s.jets[n].x3)).join(", ") + " m");
+    const side = Math.sign(steps[0].jets[n].x3 - steps[0].jets[0].x3);
+    rec.check(tag(`wingman ${n} moves outward at every step of its turn`), steps.every((s, i) => i < 3 || (s.jets[n].x - steps[i - 1].jets[n].x) * side > 1 || !s.jets[n].on),
+      steps.map((s) => Math.round(s.jets[n].x)).join(", ") + " px across");
     // left of the lead: a left turn, left wing down (positive yaw and roll); right of it the mirror
-    rec.check(tag(`wingman ${n} is turned and banked outward at every step of its turn`), steps.every((s, i) => i < 1 || (-side * s.jets[n].yaw > 0.02 && -side * s.jets[n].roll > 0.1)),
+    rec.check(tag(`wingman ${n} is turned and banked outward through its turn`), steps.every((s, i) => i < 3 || (-side * s.jets[n].yaw > 0.02 && -side * s.jets[n].roll > 0.1)),
       steps.map((s) => `${deg(s.jets[n].yaw)}/${deg(s.jets[n].roll)}`).join(", ") + " degrees yaw/roll");
   }
+  await go(page, { id: "network", t: at(1.35) }, 1100);
+  const out = await look(page);
+  rec.check(tag("the wingmen are out of the picture before the lead's first roll is half done"),
+    [1, 2, 3, 4].every((n) => !out.jets[n].on || out.jets[n].x < 0 || out.jets[n].x > out.w), [1, 2, 3, 4].map((n) => Math.round(out.jets[n].x)).join(", ") + " px across");
 
-  // 3. the frames that used to be black
-  const end = steps[steps.length - 1];
-  rec.check(tag("the last pinned frame is a picture with the lead in it"), end.fade < 0.02 && end.stage === "visible" && end.bright > 25 && end.jets[0].y > 40 && end.jets[0].y < end.h * 0.6,
-    `fade ${end.fade.toFixed(2)}, mean brightness ${end.bright.toFixed(0)} of 255, lead ${Math.round(end.jets[0].y)} px down`);
-  // On a tall screen the lens is widened to hold the map, which puts the lead lower in the picture (37% down on a
-  // 390x844 phone when the bench starts, against 21% on a wide screen): there the bench reaches it past the half.
-  for (const covered of d.w > d.h ? [0.25, 0.5, 0.7] : [0.25, 0.5]) {
+  // 3. the twists, and the dark
+  const twist = [];
+  for (const s of [1.1, 1.6, 2.16, 2.56]) {
+    await go(page, { id: "network", t: at(s) }, 1300);
+    twist.push(await look(page));
+  }
+  // level before the first roll and after each whole one, upside down after the half (cosine of the roll: the stage
+  // may hold the angle wrapped)
+  const level = twist.map((s) => Math.cos(s.jets[0].roll));
+  rec.check(tag("the lead comes out of each roll where it should: level, level, level, upside down"), [1, 1, 1, -1].every((c, i) => Math.abs(level[i] - c) < 0.01),
+    level.map((c) => c.toFixed(2)).join(", ") + " (cosine of its roll)");
+  rec.check(tag("the lead grows through its rolls"), twist[1].jets[0].len > twist[0].jets[0].len * 1.15 && twist[2].jets[0].len > twist[1].jets[0].len * 1.15,
+    twist.map((s) => Math.round(s.jets[0].len)).join(", ") + " px long");
+  if (d.w > d.h) rec.check(tag("after the half roll the lead's nose is out of the top, its middle in the picture"), twist[3].jets[0].nose < 0 && twist[3].jets[0].y > 0,
+    `nose ${Math.round(twist[3].jets[0].nose)} px, middle ${Math.round(twist[3].jets[0].y)} px down`);
+  await go(page, { id: "network", t: 1 }, 1300);
+  const end = await look(page);
+  rec.check(tag("the last pinned frame is black"), end.fade > 0.98, `fade ${end.fade.toFixed(2)}`);
+  for (const covered of [0.25, 0.5]) {
     await go(page, { id: "network", t: 1 + covered * (gone - 1) }, 1100);
     const s = await look(page);
-    rec.check(tag(`bench ${covered * 100}% up: the scene above it is a picture with the lead in it`),
-      Math.abs(s.bench - s.h * (1 - covered)) < 4 && s.stage === "visible" && s.fade < 0.02 && s.bright > 18 && s.jets[0].y > 30 && s.jets[0].y < s.bench - s.h * 0.08,
-      `bench edge ${Math.round(s.bench)} px, lead ${Math.round(s.jets[0].y)} px down, mean brightness above the bench ${s.bright.toFixed(0)}`);
+    rec.check(tag(`bench ${covered * 100}% up: it comes up over the black`), Math.abs(s.bench - s.h * (1 - covered)) < 4 && s.fade > 0.98,
+      `bench edge ${Math.round(s.bench)} px, fade ${s.fade.toFixed(2)}`);
     rec.check(tag(`bench ${covered * 100}% up: nothing of the old frame lies over it`), s.tele < 0.02 && s.tags.every((o) => o < 0.02) && s.beats.every((o) => o < 0.02) && s.ticker === "Industries",
       `flight log ${s.tele.toFixed(2)}, ticker ${s.ticker}`);
   }

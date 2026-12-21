@@ -56,7 +56,9 @@ export type DetailOpts = {
   fin: { tex: THREE.Texture; box: THREE.Vector4 } | null;
 };
 
-export type DetailUniforms = { uBurn: { value: number } };
+/** uBurn: the fire in the engines. uGlare (0..1): how far the shine is held under a soft ceiling; on for the lead
+ *  while it rolls close to the camera, where a mirror-flat panel would throw the whole sun into the lens. */
+export type DetailUniforms = { uBurn: { value: number }; uGlare: { value: number } };
 
 export function applyDetail(mat: THREE.MeshPhysicalMaterial, o: DetailOpts): DetailUniforms {
   const n = o.nozzle;
@@ -86,6 +88,7 @@ export function applyDetail(mat: THREE.MeshPhysicalMaterial, o: DetailOpts): Det
     uFin: { value: o.fin?.box ?? new THREE.Vector4(0, 0, 1, 1) },
     uHasFin: { value: o.fin ? 1 : 0 },
     uBurn: { value: 0 },
+    uGlare: { value: 0 },
   };
   mat.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, uniforms);
@@ -104,7 +107,12 @@ export function applyDetail(mat: THREE.MeshPhysicalMaterial, o: DetailOpts): Det
         uniform vec2 uNoz[2]; uniform int uNozN; uniform float uNozZ; uniform vec2 uNozR; uniform float uNozWall; uniform vec4 uNozOut; uniform vec2 uNozLen; uniform float uNozKind; uniform float uNozPetals;
         uniform vec4 uIntake; uniform vec2 uIntakeZ; uniform float uIntakeKind; uniform float uIntakeShear;
         uniform sampler2D uFinTex; uniform vec4 uFin; uniform float uHasFin;
-        uniform float uBurn;
+        uniform float uBurn; uniform float uGlare;
+        // a soft ceiling on a light term's brightness: unchanged under the knee, then easing toward knee + room
+        vec3 jetCap(vec3 c, float k){
+          float l = dot(c, vec3(0.2126, 0.7152, 0.0722)), knee = 0.22, room = 0.3;
+          return l > knee ? c * mix(1.0, (knee + (l - knee) / (1.0 + (l - knee) / room)) / l, k) : c;
+        }
         float jetLine = 0.0;      // how strongly this pixel is a seam: darkens the paint and tilts the normal
         float jetCoat = 1.0;      // lacquer left on this pixel (none on soot)
         vec3 jetGlow = vec3(0.0); // light from inside the engine
@@ -147,6 +155,10 @@ export function applyDetail(mat: THREE.MeshPhysicalMaterial, o: DetailOpts): Det
           vec4 dc = texture2D(uDecal, duv) * uHasDecal * smoothstep(0.45, 0.6, vLN.y);
           diffuseColor.rgb = mix(diffuseColor.rgb, dc.rgb, dc.a * 0.92);
           roughnessFactor = mix(roughnessFactor, 0.55, dc.a);
+          // near-black paint is the big number's steel black: polished metal, not flat paint
+          float steel = dc.a * (1.0 - smoothstep(0.05, 0.12, max(dc.r, max(dc.g, dc.b))));
+          roughnessFactor = mix(roughnessFactor, 0.17, steel);
+          metalnessFactor = mix(metalnessFactor, 0.85, steel);
 
           // the code on the outer face of each fin, readable from its own side
           vec2 fuv = vec2((vL.z - uFin.x) / uFin.z, (vL.y - uFin.y) / uFin.w);
@@ -243,11 +255,23 @@ export function applyDetail(mat: THREE.MeshPhysicalMaterial, o: DetailOpts): Det
       )
       .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += jetGlow;")
       .replace(
+        "#include <lights_fragment_end>",
+        /* glsl */ `#include <lights_fragment_end>
+        if (uGlare > 0.0) {
+          reflectedLight.directSpecular = jetCap(reflectedLight.directSpecular, uGlare);
+          reflectedLight.indirectSpecular = jetCap(reflectedLight.indirectSpecular, uGlare);
+          #ifdef USE_CLEARCOAT
+          clearcoatSpecularDirect = jetCap(clearcoatSpecularDirect, uGlare);
+          clearcoatSpecularIndirect = jetCap(clearcoatSpecularIndirect, uGlare);
+          #endif
+        }`
+      )
+      .replace(
         "#include <lights_physical_fragment>",
         "#include <lights_physical_fragment>\n#ifdef USE_CLEARCOAT\nmaterial.clearcoat *= jetCoat;\n#endif"
       );
   };
-  mat.customProgramCacheKey = () => "jet-detail-4";
+  mat.customProgramCacheKey = () => "jet-detail-6";
   return uniforms;
 }
 
@@ -348,8 +372,9 @@ export type SheetOpts = {
 };
 
 const PAINT = "rgba(214,218,222,0.9)";
-/** The large number is a wide field of paint: a shade greyer than the fine lettering, or it glows under the bloom. */
-const NUMBER_PAINT = "rgba(168,173,180,0.94)";
+/** The large number is shiny steel black (Fuad, round 4): the shader reads paint this dark as polished black metal
+ *  under the lacquer, so the numerals catch the light as dark chrome. The fine lettering keeps PAINT. */
+const NUMBER_PAINT = "rgba(18,20,24,0.97)";
 const FACE = `"Geist Mono Variable", ui-monospace, monospace`;
 
 type Plan = {

@@ -7,9 +7,11 @@
 // What it does, and what it must not do:
 // - The room behind him (warm walls, a bright blue screen) is taken down to the site's dark palette: the blue is
 //   drained, the walls go to dark mercury grey, the corners fall into the page's ink.
-// - His face is not touched. Inside FACE (an outline traced on the photo: forehead, eyes, nose, beard, ear and
-//   neck, in the photo's own pixels) nothing is graded at all: those pixels are only resized and encoded. Even
-//   the blue the screen throws into his eye and beard stays, because it is part of the photograph of his face.
+// - His face keeps its own colours and only comes down a shade, its highlights most (Fuad, round 4: the face read
+//   too bright, the shine too strong). Inside FACE (an outline traced on the photo: forehead, eyes, nose, beard,
+//   ear and neck, in the photo's own pixels) each pixel is the photo's own times one factor, so hue and the
+//   balance of the colours stay; the factor falls as the pixel gets brighter (faceTone). Nothing else is done
+//   there: even the blue the screen throws into his eye and beard stays, as part of the photograph of his face.
 // - No retouching, no sharpening, no mirroring, nothing generated.
 // tools/tests/portrait.test.mjs holds the result to this.
 //
@@ -86,9 +88,19 @@ function blueness(r, g, b) {
   return smooth(185, 215, h) * (1 - smooth(290, 320, h)) * smooth(0.12, 0.3, sat);
 }
 
+/** His face's tone: all three channels times one factor, so the hue holds; 9% down in the shadows, 14% at the
+ *  middle, 28% off the brightest shine. */
+export function faceTone(r, g, b) {
+  const x = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255, k = 0.92 / (1 + 0.3 * x * x);
+  return [r * k, g * k, b * k];
+}
+
 /** The grade for one pixel of the photo (sRGB 0..255 in, 0..255 out). `out` is outsideBy at that pixel: deeper
- *  inside the face than EDGE the pixel is returned as it came. */
+ *  inside the face than EDGE the pixel only takes the face's tone. */
 export function grade(r, g, b, out, vignette) {
+  // the face's tone, whole inside the outline and gone where the room's grade is whole
+  const t = 1 - smooth(0, FEATHER, out);
+  if (t > 0) { const [fr, fg, fb] = faceTone(r, g, b); r += (fr - r) * t; g += (fg - g) * t; b += (fb - b) * t; }
   if (out <= -EDGE) return [r, g, b];
   const blue = blueness(r, g, b) * smooth(-EDGE, 0, out);
   if (blue === 0 && out <= 0) return [r, g, b];

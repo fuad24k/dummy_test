@@ -2,14 +2,15 @@
 // glass, fin markings, nozzle shells and intakes (src/jets.ts), each measured against the shipped models.
 //   node --test "tools/tests/*.test.mjs"
 // R3_MODELS and R3_JETS point the suite at another build's models or specs.
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { jetFrame, rayHit, topAt, distanceTo, ROOT } from "./mesh.mjs";
 
 const MODELS = path.resolve(ROOT, process.env.R3_MODELS || "public/models");
-const { JETS } = await import(path.resolve(ROOT, process.env.R3_JETS || "src/jets.ts"));
-const { LIVERY, KIT_LINES, glassBox } = await import(path.resolve(ROOT, "src/livery.ts"));
+const { JETS } = await import(pathToFileURL(path.resolve(ROOT, process.env.R3_JETS || "src/jets.ts")).href);
+const { LIVERY, KIT_LINES, glassBox } = await import(pathToFileURL(path.resolve(ROOT, "src/livery.ts")).href);
 const KEYS = ["sr71", "f22", "f35"];
 const spec = (key) => JETS.find((j) => j.key === key);
 const cache = new Map();

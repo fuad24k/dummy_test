@@ -9,10 +9,11 @@
 // 4. the inside of the engine glows with the throttle, and is soot without it
 // 5. the intake is dark inside
 // 6. the nozzle's shell is painted as heated metal
+import { pathToFileURL } from "node:url";
 import path from "node:path";
 import { launch, open, device, recorder, ROOT } from "./lib.mjs";
 
-const { LIVERY, glassBox } = await import(path.join(ROOT, "src", "livery.ts"));
+const { LIVERY, glassBox } = await import(pathToFileURL(path.join(ROOT, "src", "livery.ts")).href);
 
 /** one point of an authored panel line per model, clear of other lines and of the paint: a chine panel joint, the
  *  flaperon hinge, the tailplane's line */

@@ -23,6 +23,8 @@ export type Pose = {
   /** how wide the picture has to be, in heights of this shot's own picture: a screen narrower than that gets a
    *  wider lens (0: never; a single aircraft seen nose up fits a tall screen as it is) */
   lens: number;
+  /** 0..1: the lead's shine held under a soft ceiling (it rolls close to the camera in the network's break) */
+  glare: number;
 };
 
 const D = Math.PI / 180;
@@ -52,7 +54,7 @@ const base: Pose = {
   burn: 0.6, blueprint: 0, scan: 0, speed: 0.3, life: 1, drift: 1,
   cloud: 0.55, rings: 0, rays: 1, fade: 0, copy: 1,
   grid: 0, gcam: [0, 160, 150], glook: [0, 0, 0], zones0: 0, zones1: 0, arcs0: 0, arcs1: 0,
-  fit: 1, solo: 0, lens: 1.05,
+  fit: 1, solo: 0, lens: 1.05, glare: 0,
 };
 const P = (o: Partial<Pose>): Pose => ({ ...base, ...o });
 
@@ -132,27 +134,89 @@ const n0 = P({ cam: [0, 330, 330], look: [0, -300, -20], up: UP_Y, fov: 34, jets
   grid: 1, zones0: 1, arcs0: 1, glook: [0, 0, 0], lens: 0.62 });
 const n1 = P({ ...n0, cam: [0, 470, 470], look: [0, -300, -40], jets: nJets(245), zones1: 1, arcs1: 1, glook: [0, 0, -10], lens: 0.8 });
 
-// The break, between the Industries frame and the bench. The lead holds its line and flies on up the picture; each
-// wingman rolls into a turn away from it and flies an arc out to its own side, the outer pair first and further
-// round than the inner pair. All five cover the same ground for the same scroll and keep their noses along their
-// paths, so it reads as flying, not sliding. The words leave the frame as the break starts (the aircraft would pass
-// under them) and the map stays lit on the land. Once the lead is high in the picture the camera goes with it, so
-// there is still an aircraft in the frame while the next section rises over the scene: no frame is ever empty.
+// The break, between the Industries frame and the bench (Fuad's notes of 21 Dec 2026 on his sketch of that frame).
+// The flight first comes up toward the camera, slowly, until the aircraft are large. Then the four wingmen roll into
+// turns away from the lead and fly banked arcs out of the picture to their own sides, the outer pair first and further
+// round. The lead keeps coming, and twists on its way in: one roll and it is larger; a second roll, larger still and
+// close enough for its markings to read; a half roll that lifts it toward the top of the picture, so that only some
+// 70% of it shows; and a last roll so close to the camera that its dark underside fills the screen while the bench
+// comes up over it. Each roll eases out level (or, after the half roll, inverted) before the next one starts, so the
+// twists read one by one. The camera holds still throughout: the map stays where it was and only the aircraft move.
+//
+// The break is paced in screens of scroll, not in the chapter's progress, so it keeps its pace whatever the
+// chapter's length. NETWORK_LEN is the chapter's --len in index.html (tools/tests/pose.test.mjs holds them equal).
+export const NETWORK_LEN = 720;
+/** The chapter's progress at which the break starts, and the last one it is keyed to. The keys run past 1: from
+ *  there the pinned frame is on its way out and the next section is coming up over it (see `exitOf` in main.ts). */
+// (it starts where it always did: 0.78 of the way through the chapter when its --len was 460, the same scroll from
+// the chapter's top)
+export const BREAK = { from: (0.78 * (460 - 100)) / (NETWORK_LEN - 100), to: NETWORK_LEN / (NETWORK_LEN - 100) + 0.005 };
+/** Screens of scroll since the break started, at the chapter's progress t. */
+export const breakScreens = (t: number) => ((t - BREAK.from) * (NETWORK_LEN - 100)) / 100;
+
 /** A wingman's way out: metres flown straight before the turn, degrees of turn, metres the turn takes and its
  *  steepest bank in degrees; then the bank it keeps and the degrees per metre it goes on turning. It never rolls
  *  out level: a level wing out on the right of this frame mirrors the sun into the camera and burns out to white. */
 type Peel = { wait: number; turn: number; over: number; bank: number; keep: number; creep: number };
-const INNER: Peel = { wait: 45, turn: 52, over: 190, bank: 42, keep: 11, creep: 0.05 };
-const OUTER: Peel = { wait: 0, turn: 96, over: 150, bank: 55, keep: 13, creep: 0.08 };
-/** The chapter's progress at which the break starts, and the last one it is keyed to. The keys run past 1: from
- *  there the pinned frame is on its way out and the next section is coming up over it (see `exitOf` in main.ts). */
-export const BREAK = { from: 0.78, to: 1.3 };
-/** Metres every aircraft has flown at progress t: a short run-up, then a steady 1500 m per unit of progress. */
-const flown = (t: number) => {
-  const run = Math.max(0, t - BREAK.from), ramp = 0.03;
-  return 1500 * (run - ramp * (1 - Math.exp(-run / ramp)));
-};
+// The turns are tight and go past square: seen from above and behind, a wide turn would carry a wingman up the
+// picture (forward is up) before it went out to the side; a snap turn past 90 degrees sends it out sideways and a
+// little back toward the camera, so it swells as it leaves the frame, a fly-by on either side of the lead.
+const INNER: Peel = { wait: 0, turn: 112, over: 42, bank: 72, keep: 55, creep: 0.04 };
+const OUTER: Peel = { wait: 0, turn: 124, over: 38, bank: 76, keep: 58, creep: 0.05 };
+/** When the wingmen start their turns (screens into the break), how fast they fly (metres per screen of scroll),
+ *  and how far they have flown when they start to go (they are gone 60 m on: by then out of a 21:9 picture). */
+export const PEEL = { from: 0.8, speed: 175, gone: 55 };
+/** The lead's rolls, to the right: where each starts and ends (screens into the break) and how far it turns
+ *  (turns). Two whole rolls, a half roll, and the last whole roll. */
+export const ROLLS: [number, number, number][] = [[1.12, 1.57, 1], [1.64, 2.14, 1], [2.21, 2.53, 0.5], [2.6, 3.17, 1]];
+
 const unit = (x: number) => Math.min(1, Math.max(0, x));
+const sub3 = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const norm3 = (a: V3): V3 => { const l = Math.hypot(a[0], a[1], a[2]); return [a[0] / l, a[1] / l, a[2] / l]; };
+/** The network camera's view direction, and the picture's up (world up, square to the view: the stage builds the
+ *  camera with lookAt and up Y). */
+const FWD = norm3(sub3(n1.look, n1.cam));
+const SUP = norm3([-FWD[1] * FWD[0], 1 - FWD[1] * FWD[1], -FWD[1] * FWD[2]]);
+const TAN = Math.tan((n1.fov * D) / 2);
+/** The point `dist` metres ahead of the network's camera and `y` up the picture from its middle, in half heights of
+ *  a wide screen's picture (a tall screen's wider lens shows it a little nearer the middle). */
+const inView = (dist: number, y: number): V3 => [0, 1, 2].map((i) => n1.cam[i] + FWD[i] * dist + SUP[i] * y * dist * TAN) as V3;
+const leadFrom = sub3(n1.jets[0].p, n1.cam);
+const dist0 = dot3(leadFrom, FWD), y0 = dot3(leadFrom, SUP) / (dist0 * TAN);
+
+/** A smooth curve through keyed values that never overshoots between them and starts and ends at rest (monotone
+ *  cubic, Fritsch and Carlson). */
+function curve(keys: [number, number][]): (x: number) => number {
+  const n = keys.length, xs = keys.map((k) => k[0]), ys = keys.map((k) => k[1]);
+  const d = xs.slice(1).map((x, i) => (ys[i + 1] - ys[i]) / (x - xs[i]));
+  const m = ys.map((_, i) => (i === 0 || i === n - 1 || d[i - 1] * d[i] <= 0 ? 0 : (2 * d[i - 1] * d[i]) / (d[i - 1] + d[i])));
+  return (x) => {
+    if (x <= xs[0]) return ys[0];
+    if (x >= xs[n - 1]) return ys[n - 1];
+    let i = 0;
+    while (x > xs[i + 1]) i++;
+    const h = xs[i + 1] - xs[i], u = (x - xs[i]) / h, u2 = u * u, u3 = u2 * u;
+    return (2 * u3 - 3 * u2 + 1) * ys[i] + (u3 - 2 * u2 + u) * h * m[i] + (-2 * u3 + 3 * u2) * ys[i + 1] + (u3 - u2) * h * m[i + 1];
+  };
+}
+/** The lead's way in: at s screens into the break, its distance from the camera (metres) and its height in the
+ *  picture (half heights up from the middle). Large after the first roll, close after the second, eased back and
+ *  high after the half roll (its nose out of the top of a wide picture), then in until it fills the screen. */
+const LEAD_WAY: [number, number, number][] = [
+  [0, dist0, y0], [0.95, 100, -0.1], [1.57, 72, -0.03], [2.14, 46, 0.04], [2.53, 52, 0.75], [3.17, 13, 0.12], [4.4, 11, 0.1],
+];
+export const leadDist = curve(LEAD_WAY.map(([s, d]) => [s, d]));
+const leadY = curve(LEAD_WAY.map(([s, , y]) => [s, y]));
+/** The last roll ends in the dark: the screen goes to black as the lead fills it, before the bench's words come up. */
+export const DARK = { from: 2.97, to: 3.32 };
+const step01 = (x: number) => { const u = unit(x); return u * u * (3 - 2 * u); };
+const rollAt = (s: number) => -2 * Math.PI * ROLLS.reduce((a, [s0, s1, n]) => a + n * step01((s - s0) / (s1 - s0)), 0);
+/** Metres a wingman has flown since the turns began: a short run-up, then the steady pace. */
+const wingFlown = (s: number) => {
+  const run = Math.max(0, s - PEEL.from), ramp = 0.1;
+  return PEEL.speed * (run - ramp * (1 - Math.exp(-run / ramp)));
+};
 /** Where a wingman is after d metres of its way out. Its heading swings through a smooth step over the turn, then
  *  creeps on; its path is that heading followed metre by metre; the bank comes on with the turn and eases to the
  *  little it keeps. */
@@ -173,24 +237,39 @@ function peel(from: JetPose, k: Peel, d: number): JetPose {
   // positive yaw is a left turn, positive roll is left wing down
   return { p: [x, from.p[1], z], r: [0, -side * heading(d), -side * bank * D], v: 1 };
 }
+/** Each wingman's place in the flight, from the lead, as the network frame holds it. */
+const SLOTS: V3[] = n1.jets.slice(1).map((j) => sub3(j.p, n1.jets[0].p));
 function nBreak(t: number): Pose {
-  const d = flown(t);
-  // the camera leaves with the lead once it has flown 215 m (a fifth of the way down a wide screen)
-  const go = 0.85 * 25 * Math.log(1 + Math.exp((d - 215) / 25));
-  const [lead, ...wing] = n1.jets;
+  const s = breakScreens(t);
+  // the flight comes up as one, and the wingmen keep coming with the lead as they turn out
+  const flight = inView(leadDist(s), leadY(s));
+  const d = wingFlown(s);
+  const wing = SLOTS.map((o, i): JetPose => {
+    const w = peel({ p: [flight[0] + o[0], flight[1] + o[1], flight[2] + o[2]], r: [0, 0, 0], v: 1 }, i < 2 ? INNER : OUTER, d);
+    return { ...w, v: 1 - unit((d - PEEL.gone) / 60) };
+  });
   return P({
     ...n1,
-    cam: [n1.cam[0], n1.cam[1], n1.cam[2] - go], look: [n1.look[0], n1.look[1], n1.look[2] - go],
-    jets: [{ p: [lead.p[0], lead.p[1], lead.p[2] - d], r: [0, 0, 0], v: 1 }, ...wing.map((w, i) => peel(w, i < 2 ? INNER : OUTER, d))],
-    burn: 0.6 + 0.4 * unit((t - BREAK.from) / 0.05),
-    copy: 1 - unit((t - BREAK.from) / 0.04),
-    // the wingmen fly out of the picture and the lead climbs through its top: the frame lets them go
-    fit: 1 - unit((t - BREAK.from) / 0.04),
+    jets: [{ p: inView(leadDist(s), leadY(s)), r: [0, 0, rollAt(s)], v: 1 }, ...wing],
+    burn: 0.6 + 0.4 * unit(s / 0.3),
+    copy: 1 - unit(s / 0.15),
+    // the wingmen fly out of the picture and the lead comes nearer than any frame holds: the frame lets them go
+    fit: 1 - unit(s / 0.12),
+    // close to the camera the lead flies steady: the idle sway that reads as life far off would read as a wobble
+    life: 1 - 0.75 * unit((s - 0.9) / 0.4),
+    glare: unit((s - 0.8) / 0.3),
+    fade: step01((s - DARK.from) / (DARK.to - DARK.from)),
   });
 }
 export type Keys = [number, Pose][];
 const nBreakKeys: Keys = [];
-for (let i = 1; BREAK.from + i * 0.02 < BREAK.to + 1e-9; i++) nBreakKeys.push([BREAK.from + i * 0.02, nBreak(BREAK.from + i * 0.02)]);
+const BREAK_STEP = 0.01;
+for (let i = 1; BREAK.from + i * BREAK_STEP < BREAK.to + 1e-9; i++) nBreakKeys.push([BREAK.from + i * BREAK_STEP, nBreak(BREAK.from + i * BREAK_STEP)]);
+/** The network's own beats keep the scroll they had before the break was lengthened (the chapter's --len was 460):
+ *  a progress of that chapter, as a progress of this one. */
+const NET = (t: number) => (t * (460 - 100)) / (NETWORK_LEN - 100);
+/** Where each of the network's two beats (the partners, the industries) begins and the last one ends. */
+export const NETWORK_BEATS = [0, NET(0.5), 1];
 
 export const STORY: Record<string, Keys> = {
   hero: [[0, hero0], [0.45, heroTurn], [0.75, heroOut], [1, hero1]],
@@ -203,7 +282,7 @@ export const STORY: Record<string, Keys> = {
     [0.6, m3], [0.73, m3b],
     [0.8, m4], [0.9, m4mid], [1, m4b],
   ],
-  network: [[0, nIn], [0.11, n0], [0.42, n0], [0.58, n1], [BREAK.from, n1], ...nBreakKeys],
+  network: [[0, nIn], [NET(0.11), n0], [NET(0.42), n0], [NET(0.58), n1], [BREAK.from, n1], ...nBreakKeys],
 };
 
 /** The frames that show the lead alone from above, each at its closest: what the page measures its words against

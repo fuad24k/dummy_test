@@ -203,6 +203,8 @@ h1 { font-size: clamp(44px, 7.4vw, 112px); line-height: 0.92; letter-spacing: -0
 /* the arrow carries its own dark ground: a picture may be white under it (a sheet of paper, a certificate) */
 .card .go { position: absolute; top: 18px; right: 20px; width: 34px; height: 34px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.35); background: rgba(10, 10, 11, 0.55); display: grid; place-items: center; font-size: 14px; transition: background .25s, color .25s; }
 .card:hover .go { background: var(--paper); color: var(--ink); }
+/* the north-east arrow, drawn in the text's colour (the ↗ character is a coloured emoji on iPhones) */
+svg.ne { width: 0.86em; height: 0.86em; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; vertical-align: -0.08em; overflow: visible; }
 .card h3 { font-size: 26px; font-weight: 600; letter-spacing: -0.03em; margin-bottom: 8px; }
 .card p { font-size: 14px; color: var(--dim); max-width: 440px; }
 
@@ -266,9 +268,41 @@ h1 { font-size: clamp(44px, 7.4vw, 112px); line-height: 0.92; letter-spacing: -0
   font-size: 23vw; line-height: 0.9; color: transparent; -webkit-text-stroke: 1px rgba(255,255,255,0.16);
 }
 .footer-jet {
-  position: absolute; left: 50%; top: var(--jt); translate: -50% 0; pointer-events: none; aspect-ratio: 3 / 5;
-  height: min(calc(max(100vh, 620px) - var(--jt) - var(--jb)), 140vw); width: auto; max-width: none;
+  --fh: min(calc(max(100vh, 620px) - var(--jt) - var(--jb)), 140vw);
+  position: absolute; left: 50%; top: var(--jt); translate: -50% 0; pointer-events: none;
+  height: var(--fh); width: calc(var(--fh) * 0.6);
+  /* a little larger than its room (Fuad, round 4): the picture's own margin under the flames takes it */
+  scale: 1.12; transform-origin: 50% 0;
 }
+.footer-jet img { display: block; width: 100%; height: 100%; max-width: none; }
+/* The flames, live over the still (src/main.ts, makeStills): a hot white throat, orange along the plume and gone at
+   its end, with a blue-white core and its shock diamonds. Each flickers in length and light on its own beat. */
+.footer-jet .burn {
+  position: absolute; left: calc(var(--x) * 100%); top: calc(var(--y) * 100%);
+  width: calc(var(--w) * 100%); height: calc(var(--l) * 100%);
+  translate: -50% 0; rotate: var(--a); transform-origin: 50% 0;
+  border-radius: 42% 42% 50% 50% / 6% 6% 94% 94%;
+  background: linear-gradient(to bottom, rgba(255, 247, 232, 0.95), rgba(255, 200, 120, 0.85) 14%, rgba(255, 128, 52, 0.55) 42%, rgba(235, 80, 30, 0.18) 72%, rgba(220, 60, 20, 0));
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 30%, #000 70%, transparent);
+  mask-image: linear-gradient(to right, transparent, #000 30%, #000 70%, transparent);
+  mix-blend-mode: screen;
+  animation: burn-len 0.16s ease-in-out infinite alternate, burn-glow 0.23s ease-in-out infinite alternate;
+}
+.footer-jet .burn + .burn { animation-delay: -0.07s, -0.15s; }
+.footer-jet .burn::before {
+  content: ""; position: absolute; left: 30%; right: 30%; top: 0; height: 50%;
+  border-radius: 50% 50% 50% 50% / 6% 6% 94% 94%;
+  background:
+    radial-gradient(50% 6% at 50% 22%, rgba(255, 255, 255, 0.95), transparent),
+    radial-gradient(45% 5% at 50% 46%, rgba(255, 250, 240, 0.8), transparent),
+    radial-gradient(40% 4% at 50% 68%, rgba(255, 240, 220, 0.6), transparent),
+    linear-gradient(to bottom, rgb(235, 242, 255), rgba(255, 236, 200, 0.75) 40%, rgba(255, 200, 140, 0));
+  animation: burn-core 0.09s steps(2) infinite;
+}
+@keyframes burn-len { from { scale: 0.96 0.9; } to { scale: 1.02 1.06; } }
+@keyframes burn-glow { from { opacity: 0.8; } to { opacity: 1; } }
+@keyframes burn-core { 50% { opacity: 0.76; } }
+@media (prefers-reduced-motion: reduce) { .footer-jet .burn, .footer-jet .burn::before { animation: none; } }
 .footer-cta { position: absolute; left: var(--pad); bottom: 86px; }
 .footer-cta p { font-size: clamp(24px, 2.2vw, 32px); font-weight: 600; letter-spacing: -0.03em; margin-bottom: 14px; }
 .copyright { position: absolute; left: 50%; translate: -50% 0; bottom: 30px; font-size: 12.5px; color: var(--faint); }

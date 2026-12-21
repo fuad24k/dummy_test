@@ -1,6 +1,7 @@
 // The portrait in the contact card, checked against Al Fuad's own photo (no browser).
 //   node --test tools/tests/
-// Note 5 of round 3: his real photo, sized for the web, graded to the dark palette, the face unaltered.
+// Note 5 of round 3: his real photo, sized for the web, graded to the dark palette. Round 4: the face a shade down,
+// its highlights most, its own colours kept.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -32,21 +33,32 @@ test("the outline holds his face: skin fills it, and no skin of the head lies ou
   assert.ok(skinNear < 400, `${skinNear} skin-coloured pixels lie just outside the outline`);
 });
 
-test("the face is the photograph's own: not one pixel inside the outline is changed by the grade", async () => {
+test("the face is the photograph's own, a shade down: its colours kept, its highlights taken down most", async () => {
+  // Fuad, round 4: the face read too bright and its shine too strong. Inside the outline each pixel must still be
+  // the photo's own colour, only darker: all three channels scaled by one factor (hue and balance kept, within
+  // rounding), between 5% and 35% down, and the brighter the pixel the more it comes down.
   const g = await gradedCrop();
-  let deep = 0, moved = 0, edge = 0, edgeSkinMoved = 0, worst = 0;
+  let deep = 0, off = 0, worst = 0, was = 0, now = 0;
+  const band = (lo, hi) => ({ lo, hi, k: 0, n: 0 }), mids = band(70, 110), highs = band(150, 256);
+  let lowK = 1, highK = 0;
   for (let y = 0; y < CROP.height; y++) for (let x = 0; x < CROP.width; x++) {
     const d = dist[y * CROP.width + x];
-    if (d > 0) continue;
-    const c = srcAt(x + CROP.left, y + CROP.top), o = (y * CROP.width + x) * 3;
-    const diff = Math.max(Math.abs(c[0] - g.data[o]), Math.abs(c[1] - g.data[o + 1]), Math.abs(c[2] - g.data[o + 2]));
-    if (d <= -EDGE) { deep++; if (diff > 0) moved++; worst = Math.max(worst, diff); }
-    else { edge++; if (warm(c) && diff > 0) edgeSkinMoved++; }
+    if (d > -EDGE) continue;
+    const c = srcAt(x + CROP.left, y + CROP.top), o = (y * CROP.width + x) * 3, q = [g.data[o], g.data[o + 1], g.data[o + 2]];
+    deep++; was += luma(c); now += luma(q);
+    if (luma(c) < 24) continue; // too dark for its factor to be read from 8-bit values
+    const k = luma(q) / luma(c), miss = Math.max(...[0, 1, 2].map((i) => Math.abs(q[i] - c[i] * k)));
+    if (miss > 1.5) { off++; worst = Math.max(worst, miss); }
+    lowK = Math.min(lowK, k); highK = Math.max(highK, k);
+    for (const b of [mids, highs]) if (luma(c) >= b.lo && luma(c) < b.hi) { b.k += k; b.n++; }
   }
   assert.ok(deep > 340000, `${deep} pixels lie deeper than ${EDGE} px inside the outline`);
-  assert.equal(moved, 0, `${moved} of them were changed (largest change ${worst} of 255)`);
-  // the outline's own last pixels blend skin with the screen behind: blue may be drained there, skin colour never
-  assert.equal(edgeSkinMoved, 0, `${edgeSkinMoved} skin-coloured pixels in the outline's last ${EDGE} px (${edge} px) were changed`);
+  assert.ok(off < deep * 0.001, `${off} face pixels are not the photo's colour scaled (worst ${worst.toFixed(1)} of 255 off)`);
+  assert.ok(lowK > 0.65 && highK < 0.95, `the face's pixels come down by ${((1 - highK) * 100).toFixed(0)}% to ${((1 - lowK) * 100).toFixed(0)}%`);
+  assert.ok(mids.n > 1000 && highs.n > 500, `${mids.n} mid-tone and ${highs.n} highlight pixels in the face`);
+  const kMid = mids.k / mids.n, kHigh = highs.k / highs.n;
+  assert.ok(kHigh < kMid - 0.05, `highlights keep ${(kHigh * 100).toFixed(0)}% of their light, mid-tones ${(kMid * 100).toFixed(0)}%`);
+  assert.ok(now / was > 0.78 && now / was < 0.92, `the face as a whole keeps ${((now / was) * 100).toFixed(0)}% of its light`);
 });
 
 test("the room is graded to the dark palette: dark, nearly colourless, no blue left, his face the brightest thing", async () => {
@@ -81,7 +93,7 @@ test("the room is graded to the dark palette: dark, nearly colourless, no blue l
 });
 
 test("the card's files are sized for the web and carry that face", async () => {
-  const sourceBytes = fs.statSync(SOURCE).size;
+  const sourceBytes = fs.statSync(SOURCE).size, graded = await gradedCrop();
   const budget = { 640: 30, 960: 50, 1280: 70 }; // KB
   for (const w of WIDTHS) {
     const file = outFile(w);
@@ -91,9 +103,9 @@ test("the card's files are sized for the web and carry that face", async () => {
     assert.equal(meta.format, "webp");
     assert.deepEqual([meta.width, meta.height], [w, w * 1.25], `${path.basename(file)} is ${meta.width} x ${meta.height}`);
     assert.ok(bytes <= budget[w] * 1024, `${path.basename(file)} is ${(bytes / 1024).toFixed(1)} KB (budget ${budget[w]} KB; the photo is ${(sourceBytes / 1024).toFixed(0)} KB)`);
-    // his face in the file against his face in the photo, resized the same way: only the encoder's rounding apart
+    // his face in the file against the graded face, resized the same way: only the encoder's rounding apart
     const got = await img.removeAlpha().raw().toBuffer();
-    const want = await sharp(SOURCE).removeAlpha().extract(CROP).resize({ width: w, kernel: "lanczos3" }).raw().toBuffer();
+    const want = await sharp(graded.data, { raw: { width: graded.width, height: graded.height, channels: 3 } }).resize({ width: w, kernel: "lanczos3" }).raw().toBuffer();
     const k = CROP.width / w, diffs = [];
     for (let y = 0; y < w * 1.25; y++) for (let x = 0; x < w; x++) {
       // well inside the outline, so the resize's own footprint never reaches a graded pixel
@@ -104,7 +116,7 @@ test("the card's files are sized for the web and carry that face", async () => {
     diffs.sort((a, b) => a - b);
     const mean = diffs.reduce((a, b) => a + b, 0) / diffs.length, p999 = diffs[Math.floor(diffs.length * 0.999)];
     assert.ok(diffs.length > 40000 * (w / 640) ** 2, `${diffs.length} face pixels compared at ${w} px`);
-    assert.ok(mean < 2 && p999 < 14, `${path.basename(file)}: his face differs from the photo by ${mean.toFixed(2)} of 255 on average, ${p999.toFixed(1)} at the 99.9th percentile`);
+    assert.ok(mean < 2 && p999 < 14, `${path.basename(file)}: his face differs from the graded face by ${mean.toFixed(2)} of 255 on average, ${p999.toFixed(1)} at the 99.9th percentile`);
   }
 });
 

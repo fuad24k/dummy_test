@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="robots" content="noindex" />
+    <link rel="icon" href="data:," />
+    <title>Card pictures (build page, not part of the site)</title>
+    <style>
+      html, body { margin: 0; background: #0a0a0b; }
+      canvas { display: block; max-width: 100vw; height: auto; }
+    </style>
+  </head>
+  <body>
+    <!-- Served by the dev server only (npm run dev); tools/build-cards.mjs opens it and saves what it draws.
+         To look at one picture by hand: /tools/cards/cards.html?card=papers&w=880&h=1000 -->
+    <script type="module">
+      import { CARDS, renderCard } from "./scenes.js";
+      window.CARDS = Object.keys(CARDS);
+      window.renderCard = renderCard;
+      const q = new URLSearchParams(location.search);
+      if (q.get("card")) await renderCard(q.get("card"), Number(q.get("w")) || 880, Number(q.get("h")) || 1000, Number(q.get("centre")) || 0.5);
+      document.documentElement.dataset.ready = "1";
+    </script>
+  </body>
+</html>

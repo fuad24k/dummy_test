@@ -2,8 +2,12 @@ import * as THREE from "three";
 import { feature } from "topojson-client";
 import land110 from "world-atlas/land-110m.json";
 import { COUNTRIES } from "./content";
+import { globeDistance } from "./frame";
 
 type Ring = number[][];
+
+/** Where the camera stands on a wide screen: a little above the equator, 4.6 radii out. */
+const GLOBE_VIEW = new THREE.Vector3(0, 0.35, 4.6);
 
 /** Dotted night globe with the 13 countries lit. Land: Natural Earth via world-atlas (public domain). */
 export class Globe {
@@ -19,7 +23,7 @@ export class Globe {
     this.canvas = canvas;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
-    this.camera.position.set(0, 0.35, 4.6);
+    this.camera.position.copy(GLOBE_VIEW);
     this.camera.lookAt(0, 0, 0);
     this.scene.add(this.spin);
     this.spin.rotation.x = 0.32;
@@ -86,12 +90,20 @@ export class Globe {
     );
     this.scene.add(rim);
     this.resize();
+    // the canvas takes its size from the page around it (the words above it on a phone): follow it
+    new ResizeObserver(() => this.resize()).observe(canvas);
   }
 
+  /** Size the drawing to the canvas and stand the camera back far enough for the whole globe, with its glow and
+   *  the stems of its markers, to show: it fills the canvas's height where the canvas is wide, its width where it
+   *  is narrow (a phone), and never more than it did on a wide screen. */
   resize() {
     const r = this.canvas.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return;
     this.renderer.setSize(r.width, r.height, false);
-    this.camera.aspect = r.width / Math.max(r.height, 1);
+    this.camera.aspect = r.width / r.height;
+    this.camera.position.copy(GLOBE_VIEW).multiplyScalar(globeDistance(this.camera.fov, this.camera.aspect, GLOBE_VIEW.length()) / GLOBE_VIEW.length());
+    this.camera.lookAt(0, 0, 0);
     this.camera.updateProjectionMatrix();
   }
 

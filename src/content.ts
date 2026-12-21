@@ -107,13 +107,18 @@ export const FORMATION_TAGS = [
   { title: "Technology", sub: "Escort" },
 ];
 
+/**
+ * `img` names the card's own picture in public/images/cards (made by tools/build-cards.mjs from the still lifes in
+ * tools/cards/scenes.js): a stack of reports, a month with one day lit, a box opening, a chain, a runway and a
+ * climb-out, a certificate being read.
+ */
 export const CARDS = [
-  { title: "Papers", text: "White papers, research data and R&D reports written by the people who did the work.", href: "https://www.tigotek.net/papers" },
-  { title: "Events", text: "Book a seat and add it to Google or Apple Calendar in one tap.", href: "https://www.tigotek.net/events" },
-  { title: "Goodies", text: "Ebooks, prompt packs and gear made properly, plus free promotional drops.", href: "https://www.tigotek.net/goodies" },
-  { title: "Partner Program", text: "A trusted network where policy is our religion.", href: "https://www.tigotek.net/partners" },
-  { title: "Inside Ventures", text: "Backing founders with companies, organisations and the government.", href: "https://www.tigotek.net/ventures" },
-  { title: "Our Stars", text: "Verify a Tigotek certificate live, the way the best learning platforms do.", href: "https://www.tigotek.net/verify" },
+  { title: "Papers", img: "papers", text: "White papers, research data and R&D reports written by the people who did the work.", href: "https://www.tigotek.net/papers" },
+  { title: "Events", img: "events", text: "Book a seat and add it to Google or Apple Calendar in one tap.", href: "https://www.tigotek.net/events" },
+  { title: "Goodies", img: "goodies", text: "Ebooks, prompt packs and gear made properly, plus free promotional drops.", href: "https://www.tigotek.net/goodies" },
+  { title: "Partner Program", img: "partners", text: "A trusted network where policy is our religion.", href: "https://www.tigotek.net/partners" },
+  { title: "Inside Ventures", img: "ventures", text: "Backing founders with companies, organisations and the government.", href: "https://www.tigotek.net/ventures" },
+  { title: "Our Stars", img: "stars", text: "Verify a Tigotek certificate live, the way the best learning platforms do.", href: "https://www.tigotek.net/verify" },
 ];
 
 /** Representative city for each country in Tigotek's published list of 13. Markers show the country, not an office. */

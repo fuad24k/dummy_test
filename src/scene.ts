@@ -3,15 +3,20 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
-import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { Pass } from "three/examples/jsm/postprocessing/Pass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import type { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { JETS, type JetSpec } from "./jets";
-import { applyDetail, makeDecals } from "./detail";
+import { applyDetail, makeFin, makeSheets, type DetailUniforms } from "./detail";
+import { LIVERY } from "./livery";
 import { Terrain, groundY } from "./terrain";
 import { makeHeatPass, MAX_PLUMES } from "./heat";
+import { Flame } from "./exhaust";
 import type { Pose } from "./pose";
+import type { Box, Lens } from "./frame";
+
+const NO_LENS: Lens = { x: 0, y: 0 };
 
 /** Page ink, converted to the linear working space the composer clears in. */
 const INK = new THREE.Color().setRGB(10 / 255, 10 / 255, 11 / 255, THREE.SRGBColorSpace);
@@ -20,108 +25,32 @@ const INK = new THREE.Color().setRGB(10 / 255, 10 / 255, 11 / 255, THREE.SRGBCol
 /*  One jet: model, afterburners, blueprint edges                      */
 /* ------------------------------------------------------------------ */
 
-const burnVert = /* glsl */ `
-  varying vec2 vUv;
-  void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }
-`;
-const burnFrag = /* glsl */ `
-  uniform float uTime; uniform float uBurn; uniform float uSeed;
-  varying vec2 vUv;
-  float h1(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-  float vn(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(h1(i), h1(i + vec2(1, 0)), u.x), mix(h1(i + vec2(0, 1)), h1(i + vec2(1, 1)), u.x), u.y); }
-  void main(){
-    // vUv.y: 1 at the nozzle, 0 at the far end of the plume. A real engine at cruise shows a hot ring at the exit
-    // and a short, nearly clear plume; only the root carries colour.
-    float s = 1.0 - vUv.y;                       // 0 at the nozzle, 1 at the end
-    float x = abs(vUv.x - 0.5) * 2.0;            // 0 on the axis, 1 at the edge
-    float width = mix(0.55, 1.0, smoothstep(0.0, 0.6, s));
-    float body = pow(1.0 - smoothstep(0.0, width, x), 1.6);
-    float turb = vn(vec2(vUv.x * 6.0, s * 9.0 - uTime * 7.0 + uSeed)) * 0.6 + vn(vec2(vUv.x * 13.0, s * 21.0 - uTime * 13.0)) * 0.4;
-    float fall = exp(-s * 5.5) * smoothstep(1.0, 0.6, s);
-    // hot root: orange to white, only in the first few per cent
-    float root = exp(-s * 30.0) * (1.0 - smoothstep(0.2, 0.6, x)) * 0.8;
-    vec3 hot = mix(vec3(1.0, 0.42, 0.12), vec3(1.0, 0.86, 0.66), exp(-s * 60.0));
-    // the plume itself: a faint warm-to-neutral haze that breaks up as it cools
-    vec3 haze = mix(vec3(1.0, 0.62, 0.36), vec3(0.75, 0.78, 0.85), smoothstep(0.02, 0.35, s));
-    float a = body * fall * (0.05 + 0.12 * turb) * uBurn;
-    vec3 col = haze * a + hot * root * (1.6 + 0.6 * turb) * uBurn;
-    float alpha = clamp(a + root * uBurn, 0.0, 1.0);
-    gl_FragColor = vec4(col, alpha);
-  }
-`;
-
-/** The engine exit seen end-on: a thin glowing ring with a dark centre, the look of a nozzle that is running hot. */
-function makeRingTexture() {
-  const c = document.createElement("canvas");
-  c.width = c.height = 128;
-  const g = c.getContext("2d")!;
-  const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  grd.addColorStop(0, "rgba(255,190,120,0.55)");
-  grd.addColorStop(0.32, "rgba(255,150,70,0.7)");
-  grd.addColorStop(0.46, "rgba(255,226,180,1)");
-  grd.addColorStop(0.56, "rgba(255,120,40,0.55)");
-  grd.addColorStop(0.8, "rgba(255,90,30,0.08)");
-  grd.addColorStop(1, "rgba(255,80,20,0)");
-  g.fillStyle = grd;
-  g.fillRect(0, 0, 128, 128);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-let ringTex: THREE.Texture | null = null;
-
 export class Jet {
   spec: JetSpec;
   group = new THREE.Group();
   body = new THREE.Group();
   edgeLines: THREE.LineSegments[] = [];
+  /** one flame per engine, each on its own nozzle */
+  flames: Flame[] = [];
+  /** the flames' hulls: everything of the exhaust that is not the airframe itself */
   plumes: THREE.Mesh[] = [];
-  glows: THREE.Mesh[] = [];
-  burnMats: THREE.ShaderMaterial[] = [];
   edgeMat = new THREE.LineBasicMaterial({ color: 0xcfe9ff, transparent: true, opacity: 0, depthWrite: false });
   length = 1;
   ready = false;
   /** nozzle exits in the jet frame (metres) */
   exits: THREE.Vector3[] = [];
+  /** the paint's live values, one set per skin material */
+  detail: DetailUniforms[] = [];
 
-  constructor(spec: JetSpec, glowTex: THREE.Texture) {
+  constructor(spec: JetSpec) {
     this.spec = spec;
     this.group.add(this.body);
-    for (let i = 0; i < spec.nozzles.length; i++) {
-      const mat = new THREE.ShaderMaterial({
-        uniforms: { uTime: { value: 0 }, uBurn: { value: 0 }, uSeed: { value: Math.random() * 100 } },
-        vertexShader: burnVert,
-        fragmentShader: burnFrag,
-        transparent: true,
-        depthWrite: false,
-        blending: THREE.CustomBlending,
-        blendSrc: THREE.OneFactor,
-        blendDst: THREE.OneMinusSrcAlphaFactor,
-        side: THREE.DoubleSide,
-      });
-      // Two crossed quads make a plume that reads from above and from the side.
-      const plume = new THREE.Group() as unknown as THREE.Mesh;
-      for (const rot of [0, Math.PI / 2]) {
-        const q = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
-        q.rotation.z = rot;
-        q.rotation.x = -Math.PI / 2;
-        q.position.z = 0.5;
-        (plume as unknown as THREE.Group).add(q);
-      }
-      this.plumes.push(plume);
-      this.burnMats.push(mat);
-      this.group.add(plume);
-      ringTex ??= makeRingTexture();
-      void glowTex;
-      // the hot ring sits in the nozzle exit, facing aft: seen from behind it glows, from above or the side it is edge-on
-      const glow = new THREE.Mesh(
-        new THREE.PlaneGeometry(1, 1),
-        new THREE.MeshBasicMaterial({ map: ringTex, color: 0xffffff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide })
-      );
-      this.glows.push(glow);
-      this.group.add(glow);
-    }
+    spec.nozzles.forEach((_, i) => {
+      const flame = new Flame({ r: spec.nozzleR, length: spec.plume, flat: spec.nozzlePetals === 0 }, i * 37.1 + spec.length);
+      this.flames.push(flame);
+      this.plumes.push(flame.mesh);
+      this.group.add(flame.mesh);
+    });
   }
 
   setModel(root: THREE.Object3D) {
@@ -164,7 +93,23 @@ export class Jet {
         if (Math.abs(ny) > 1e-6) tris.push([a.x, a.z, b.x, b.z, c.x, c.z]);
       }
     });
-    const decal = tris.length ? makeDecals(tris, s.code, s.key !== "sr71", s.length > 25 ? 2048 : 1024, s.key === "sr71" ? [0.7, 0.96] : [0.36, 0.86]) : null;
+    const sheets = tris.length
+      ? makeSheets(tris, { key: s.key, code: s.code, number: s.number, size: s.length > 25 ? 2048 : 1024, livery: LIVERY[s.key] })
+      : null;
+    // each fin carries the aircraft's number over the flight's letters
+    const fin = makeFin(s.number?.text ?? s.code.slice(-2), s.code.slice(0, 3), new THREE.Vector4(...s.fin));
+    const halfL = s.length / 2;
+    const nozzle = {
+      axes: s.nozzles,
+      z: halfL * s.nozzleZ,
+      r: s.nozzleR,
+      wall: s.nozzleWall,
+      out: s.nozzleOut,
+      petal: s.nozzlePetal,
+      depth: s.nozzleDepth,
+      flat: s.nozzlePetals === 0,
+      petals: s.nozzlePetals,
+    };
     const relOf = new Map(meshes.map(({ m, rel }) => [m, rel]));
 
     root.traverse((o) => {
@@ -186,7 +131,19 @@ export class Jet {
             roughnessMap: null,
             envMapIntensity: 1.15,
           });
-      if (!glass) applyDetail(mat as THREE.MeshPhysicalMaterial, { toLocal: relOf.get(m) ?? new THREE.Matrix4(), canopy: s.canopy, decal, seam: s.seam });
+      if (!glass) {
+        this.detail.push(
+          applyDetail(mat as THREE.MeshPhysicalMaterial, {
+            toLocal: relOf.get(m) ?? new THREE.Matrix4(),
+            sheets,
+            seam: s.seam,
+            tint: s.canopy.tint,
+            nozzle,
+            intake: s.intake,
+            fin,
+          })
+        );
+      }
       m.material = mat;
       // Blueprint edges, built once from the same geometry; a child of the mesh so it inherits every transform.
       const lines = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 28), this.edgeMat);
@@ -195,34 +152,20 @@ export class Jet {
       this.edgeLines.push(lines);
     });
 
-    const halfL = s.length / 2;
+    // every flame starts on its own engine's axis, in the plane of its nozzle's lip (measured on the model:
+    // tools/tests/models.test.mjs holds the spec to the mesh)
     s.nozzles.forEach(([x, y], i) => {
-      const p = this.plumes[i];
-      p.position.set(x, y, halfL * s.nozzleZ);
-      this.glows[i].position.set(x, y, halfL * s.nozzleZ + 0.05);
+      this.flames[i].place(x, y, halfL * s.nozzleZ);
       this.exits[i] = new THREE.Vector3(x, y, halfL * s.nozzleZ);
     });
     this.ready = true;
   }
 
   update(time: number, burn: number, blueprint: number) {
-    const s = this.spec;
-    this.burnMats.forEach((m) => {
-      m.uniforms.uTime.value = time;
-      m.uniforms.uBurn.value = burn;
-    });
-    // a short plume: about two engine lengths, a little longer at full power
-    const len = s.plume * (0.5 + 0.25 * burn);
-    this.plumes.forEach((p) => {
-      p.scale.set(s.plumeWidth * 1.15, 1, len);
-      p.visible = burn > 0.01;
-    });
-    this.glows.forEach((g, i) => {
-      const k = s.plumeWidth * (0.95 + 0.1 * burn) * (1 + 0.04 * Math.sin(time * 23 + i * 2.1));
-      g.scale.set(k, k, k);
-      (g.material as THREE.MeshBasicMaterial).opacity = 0.35 + 0.5 * burn;
-      g.visible = burn > 0.01;
-    });
+    // the fire inside each engine follows the throttle, with the flicker of a real flame
+    const fire = burn * (0.92 + 0.08 * Math.sin(time * 31) * Math.sin(time * 17.3));
+    for (const d of this.detail) d.uBurn.value = fire;
+    for (const f of this.flames) f.update(time, burn);
     this.edgeMat.opacity = blueprint * 0.55;
     const on = blueprint > 0.01;
     if (this.edgeLines.length && this.edgeLines[0].visible !== on) this.edgeLines.forEach((l) => (l.visible = on));
@@ -327,11 +270,29 @@ const arcFrag = /* glsl */ `
 /*  Stage                                                              */
 /* ------------------------------------------------------------------ */
 
+/** Draws the scene into the stage's own target: multisampled colour for clean edges, and depth for the heat haze. */
+class ScenePass extends Pass {
+  constructor(private scene: THREE.Scene, private camera: THREE.Camera, private target: THREE.WebGLRenderTarget) {
+    super();
+    this.needsSwap = false;
+  }
+  render(renderer: THREE.WebGLRenderer) {
+    renderer.setRenderTarget(this.target);
+    renderer.render(this.scene, this.camera);
+  }
+}
+
+/** Samples per pixel when the scene is drawn: four with a mouse, two on touch screens. Measured against the build
+ *  before it (interleaved, same GPU): four samples cost about 4% more per frame at phone size, two cost nothing. */
+export const sceneSamples = (coarse: boolean) => (coarse ? 2 : 4);
+
 export class Stage {
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(30, 1, 0.5, 5000);
   composer: EffectComposer;
+  /** the scene as drawn, before any pass: colour and depth */
+  sceneRT: THREE.WebGLRenderTarget;
   bloom: UnrealBloomPass;
   jets: Jet[] = [];
   cloud: THREE.Mesh;
@@ -349,14 +310,18 @@ export class Stage {
   /** where each jet actually is: it follows its pose with a little lag, so the formation flexes like real aircraft */
   private follow: { p: THREE.Vector3; r: THREE.Vector3; yawRate: number; init: boolean }[] = [];
   glowTex: THREE.Texture;
-  clock = new THREE.Clock();
+  /** seconds since the stage was made, stepped once per frame (three's Timer: its Clock is deprecated) */
+  private timer = new THREE.Timer();
+  private time = 0;
   pose: Pose | null = null;
   missing: string[] = [];
   w = 1;
   h = 1;
 
   constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "high-performance" });
+    // The canvas itself only ever receives the finished picture as one flat quad, so it needs no multisampling of
+    // its own: the scene's target (sceneRT) carries it, where the aircraft edges are actually drawn.
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: "high-performance" });
     this.renderer.setClearColor(INK, 1);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
@@ -402,7 +367,7 @@ export class Stage {
 
     // Jets
     for (const spec of JETS) {
-      const j = new Jet(spec, this.glowTex);
+      const j = new Jet(spec);
       this.jets.push(j);
       this.scene.add(j.group);
     }
@@ -463,9 +428,14 @@ export class Stage {
     this.scene.add(this.grid);
     this.terrain.setZones(ZONES.map((z, i) => ({ x: z.x, z: z.z, r: z.r, seed: i * 1.7 + 0.4, beat: z.beat, kind: z.kind })));
 
+    this.sceneRT = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType,
+      samples: sceneSamples(window.matchMedia("(pointer: coarse)").matches),
+      depthTexture: new THREE.DepthTexture(1, 1),
+    });
     this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.heat = makeHeatPass();
+    this.composer.addPass(new ScenePass(this.scene, this.camera, this.sceneRT));
+    this.heat = makeHeatPass(this.sceneRT);
     this.composer.addPass(this.heat);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.85, 0.55, 0.82);
     this.composer.addPass(this.bloom);
@@ -537,6 +507,13 @@ export class Stage {
     this.renderer.setSize(this.w, this.h, false);
     this.composer.setPixelRatio(dpr);
     this.composer.setSize(this.w, this.h);
+    const pw = Math.max(1, Math.floor(this.w * dpr)), ph = Math.max(1, Math.floor(this.h * dpr));
+    if (this.sceneRT.samples !== sceneSamples(coarse)) {
+      this.sceneRT.samples = sceneSamples(coarse);
+      this.sceneRT.dispose(); // rebuilt at the new sample count on the next frame
+    }
+    this.sceneRT.setSize(pw, ph);
+    this.heat.uniforms.uPx.value.set(1 / pw, 1 / ph);
     this.camera.aspect = this.w / this.h;
     this.camera.updateProjectionMatrix();
     return true;
@@ -565,7 +542,7 @@ export class Stage {
       const g = slop > 26 ? 1.6 : 1;
       if ((p.x / (c.half * 2.2 * g)) ** 2 + ((p.z - c.z) / (c.len * 1.4 * g)) ** 2 <= 1) return true;
     }
-    const s = this.projectJet(0, [0, 0, c.z]);
+    const s = this.projectJet(0, [0, c.y, c.z]);
     return !s.behind && Math.hypot(s.x - x, s.y - y) <= slop;
   }
 
@@ -583,16 +560,44 @@ export class Stage {
     return groundY(x + this.terrain.offset.x, z + this.terrain.offset.y);
   }
 
-  apply(p: Pose) {
+  /** For each aircraft, the boxes on screen (CSS px) around its two parts as they are drawn now, forebody then
+   *  wings; none for an aircraft that is not on stage or reaches behind the camera. What labels are kept clear of. */
+  jetBoxes(): Box[][] {
+    const v = new THREE.Vector3();
+    return this.jets.map((j) => {
+      if (!j.ready || !j.group.visible) return [];
+      j.group.updateMatrixWorld();
+      const out: Box[] = [];
+      for (const [hw, z0, z1, y0, y1] of j.spec.boxes) {
+        const b = { l: Infinity, t: Infinity, r: -Infinity, b: -Infinity };
+        for (const x of [-hw, hw]) for (const y of [y0, y1]) for (const z of [z0, z1]) {
+          v.set(x, y, z).applyMatrix4(j.group.matrixWorld).applyMatrix4(this.camera.matrixWorldInverse);
+          if (v.z > -this.camera.near) return [];
+          v.applyMatrix4(this.camera.projectionMatrix);
+          const sx = (v.x * 0.5 + 0.5) * this.w, sy = (-v.y * 0.5 + 0.5) * this.h;
+          b.l = Math.min(b.l, sx); b.r = Math.max(b.r, sx); b.t = Math.min(b.t, sy); b.b = Math.max(b.b, sy);
+        }
+        out.push(b);
+      }
+      return out;
+    });
+  }
+
+  /** Set the stage to a pose. `lens` moves the whole picture on the screen (CSS px, right and down) without turning
+   *  the camera: how an aircraft is put beside the words instead of under them. */
+  apply(p: Pose, lens: Lens = NO_LENS) {
     this.pose = p;
-    const t = this.clock.getElapsedTime();
+    const t = (this.time = this.timer.update().getElapsed());
     const net = p.grid;
     const cam = this.camera;
     cam.fov = p.fov;
+    if (lens.x || lens.y) cam.setViewOffset(this.w, this.h, -lens.x, -lens.y, this.w, this.h);
+    else if (cam.view?.enabled) cam.clearViewOffset();
     cam.up.set(p.up[0], p.up[1], p.up[2]).normalize();
     cam.position.set(p.cam[0], p.cam[1], p.cam[2]);
     cam.lookAt(p.look[0], p.look[1], p.look[2]);
     cam.updateProjectionMatrix();
+    cam.updateMatrixWorld(); // the haze and the labels project through this camera before the frame is drawn
 
     const dt = this.live ? Math.min(Math.max(t - this.lastT, 0), 0.05) : 0;
     this.lastT = t;
@@ -683,30 +688,47 @@ export class Stage {
     this.bloom.strength = 0.42 + p.burn * 0.18;
   }
 
-  /** Feed the heat-haze pass one screen-space segment per engine. */
+  /** Feed the heat-haze pass one segment per engine: where the plume starts and ends on screen, and how far from
+   *  the camera each end is, so the pass can tell what is in front of the hot gas and what is behind it. */
   private updateHeat(burn: number) {
     const u = this.heat.uniforms;
+    const cam = this.camera;
+    const near = cam.near + 0.05;
+    const tanHalf = Math.tan((cam.fov * Math.PI) / 360);
     let n = 0;
-    const a = new THREE.Vector3(), b = new THREE.Vector3(), w = new THREE.Vector3();
+    let beyond = 0;
+    const a = new THREE.Vector3(), b = new THREE.Vector3();
     for (const j of this.jets) {
       if (!j.group.visible || !j.ready) continue;
       j.group.updateMatrixWorld();
+      // the far side of this aircraft: its centre's distance plus a radius that holds nose, tail and wing tips
+      beyond = Math.max(beyond, -a.setFromMatrixPosition(j.group.matrixWorld).applyMatrix4(cam.matrixWorldInverse).z + j.spec.length * 0.65);
       for (const e of j.exits) {
         if (n >= MAX_PLUMES || !e) continue;
-        a.copy(e).applyMatrix4(j.group.matrixWorld).project(this.camera);
-        b.set(e.x, e.y, e.z + j.spec.plume * 1.1).applyMatrix4(j.group.matrixWorld).project(this.camera);
-        w.set(e.x + j.spec.plumeWidth * 0.8, e.y, e.z).applyMatrix4(j.group.matrixWorld).project(this.camera);
-        if (a.z > 1 || b.z > 1) continue;
+        // both ends in the camera's frame (it looks down -z)
+        a.copy(e).applyMatrix4(j.group.matrixWorld).applyMatrix4(cam.matrixWorldInverse);
+        b.set(e.x, e.y, e.z + j.spec.plume * 1.1).applyMatrix4(j.group.matrixWorld).applyMatrix4(cam.matrixWorldInverse);
+        let za = -a.z, zb = -b.z;
+        if (za < near && zb < near) continue; // wholly behind the camera
+        // a plume that crosses the camera plane is cut there, so its screen position stays meaningful
+        if (za < near) { a.lerp(b, (near - za) / (zb - za)); za = near; }
+        else if (zb < near) { b.lerp(a, (near - zb) / (za - zb)); zb = near; }
+        a.applyMatrix4(cam.projectionMatrix);
+        b.applyMatrix4(cam.projectionMatrix);
         u.uSeg.value[n].set(a.x * 0.5 + 0.5, a.y * 0.5 + 0.5, b.x * 0.5 + 0.5, b.y * 0.5 + 0.5);
-        const aspect = this.w / Math.max(this.h, 1);
-        u.uWidth.value[n] = Math.hypot((w.x - a.x) * 0.5 * aspect, (w.y - a.y) * 0.5) + 0.002;
+        u.uSegZ.value[n].set(za, zb);
+        // the plume's radius as a share of the screen's height, one metre out: the same from every direction
+        u.uRad.value[n] = (j.spec.plumeWidth * 0.8) / (2 * tanHalf);
         n++;
       }
     }
     u.uCount.value = n;
-    u.uTime.value = this.clock.getElapsedTime();
+    u.uTime.value = this.time;
     u.uAmp.value = 0.55 * Math.min(1, burn * 1.4);
     u.uAspect.value = this.w / Math.max(this.h, 1);
+    u.uNear.value = cam.near;
+    u.uFar.value = cam.far;
+    u.uBeyond.value = beyond;
   }
 
   render() {

@@ -58,7 +58,7 @@ export function installGate(hits: (x: number, y: number, slop: number) => boolea
     el.innerHTML = `
       <form class="gate-card" novalidate>
         <div class="gate-ring" aria-hidden="true"><i></i></div>
-        <p class="mono gate-eyebrow">TGK 01 · Restricted</p>
+        <p class="mono gate-eyebrow">TGK 24 · Restricted</p>
         <h2>Brain</h2>
         <input type="text" name="username" value="fuad24k-brain" autocomplete="username" hidden />
         <input class="gate-input" type="password" name="password" placeholder="Password" autocomplete="current-password" required />

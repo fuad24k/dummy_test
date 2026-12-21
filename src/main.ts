@@ -1,11 +1,13 @@
 import "./style.css";
 import Lenis from "lenis";
-import { Vector3 } from "three";
+import { Raycaster, Vector2, Vector3 } from "three";
 import { Stage, ZONES } from "./scene";
 import { Globe } from "./globe";
 import { groundY } from "./terrain";
-import { STORY, sample, formation, type Pose, type V3 } from "./pose";
+import { STORY, SOLO, sample, type Pose, type V3 } from "./pose";
 import { installGate } from "./gate";
+import { JETS, LEAD_CALLOUTS } from "./jets";
+import { framePose, placeLabels, safeFrame, soloPlace, type Box, type Screen, type Solo } from "./frame";
 import { BOOT, TELEMETRY, BEAT_NAMES, FORMATION_TAGS, CARDS, COUNTRIES, PANELS, BENCH, type Line } from "./content";
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector(s) as T;
@@ -33,17 +35,26 @@ bootRows.forEach((r, i) => setTimeout(() => r.classList.add("on"), 180 + i * 260
 const canvas = $<HTMLCanvasElement>("#stage");
 const stage = new Stage(canvas);
 const globe = new Globe($<HTMLCanvasElement>("#globe"), stage.glowTex);
-if (import.meta.env.DEV) (window as unknown as { stage: Stage }).stage = stage;
+// (the on-screen checks in tools/tests/browser read the stage and the globe through these; dev server only)
+if (import.meta.env.DEV) Object.assign(window, { stage, __globe: globe });
 
 /* ---------------- static content ---------------- */
 const cardsEl = $("#cards");
+// Each card has its own picture in two shapes: upright for a column card, wide for a card that is wider than tall
+// (the first card on a wide screen; every card where one column is 540 px or wider, up to the 820 px breakpoint).
+const cardSet = (name: string, shape: "tall" | "wide") =>
+  (shape === "tall" ? [440, 880] : [820, 1640]).map((w) => `images/cards/${name}-${shape}-${w}.webp ${w}w`).join(", ");
 CARDS.forEach((c, i) => {
   const a = document.createElement("a");
   a.className = "card";
   a.href = c.href;
   a.target = "_blank";
   a.rel = "noopener";
-  a.innerHTML = `<img alt="" data-card="${i}" /><span class="num mono">0${i + 1}</span><span class="go" aria-hidden="true">↗</span><h3>${c.title}</h3><p>${c.text}</p>`;
+  const wide = i === 0
+    ? `<source media="(min-width: 821px)" srcset="${cardSet(c.img, "wide")}" sizes="min(822px, 64vw)" /><source media="(min-width: 540px)" srcset="${cardSet(c.img, "wide")}" sizes="calc(100vw - 40px)" />`
+    : `<source media="(min-width: 540px) and (max-width: 820px)" srcset="${cardSet(c.img, "wide")}" sizes="calc(100vw - 40px)" />`;
+  const img = `<img src="images/cards/${c.img}-tall-880.webp" srcset="${cardSet(c.img, "tall")}" sizes="(max-width: 820px) calc(100vw - 40px), min(404px, 31vw)" width="880" height="1000" alt="" loading="lazy" decoding="async" data-card="${c.img}" />`;
+  a.innerHTML = `<picture>${wide}${img}</picture><span class="num mono">0${i + 1}</span><span class="go" aria-hidden="true">↗</span><h3>${c.title}</h3><p>${c.text}</p>`;
   cardsEl.appendChild(a);
 });
 $("#country-list").innerHTML = COUNTRIES.map((c) => `<li>${c.name}</li>`).join("");
@@ -96,11 +107,14 @@ const formationTags = FORMATION_TAGS.map((t) => {
   tagsEl.appendChild(d);
   return d;
 });
-const tagSize: number[] = [];
 const zoneTags = ZONES.map((z) => {
   const d = document.createElement("div");
   d.className = `tag zone${z.kind === "industry" ? " hot" : ""}`;
-  d.innerHTML = `${z.label}${z.sub ? ` · ${z.sub}` : z.members ? ` · ${z.members.length}` : ""}${z.members ? `<span class="names">${z.members.join("<br>")}</span>` : ""}`;
+  // (the words in "more" are left off on a small screen, where the map is small: "IT partners · 6" reads "IT · 6")
+  const more = (s: string) => `<span class="more">${s}</span>`;
+  const label = z.label.replace(/ (partners|& .+)$/, more);
+  const count = z.kind === "core" ? more(` · ${z.sub}`) : ` · ${z.sub ?? z.members?.length}`;
+  d.innerHTML = `${label}${count}${z.members ? `<span class="names">${z.members.join("<br>")}</span>` : ""}`;
   tagsEl.appendChild(d);
   return d;
 });
@@ -128,32 +142,91 @@ const callouts = $$(".callout");
 
 /* ---------------- ground marks ("Requirements mapped") ----------------
    Boxes pinned to fields on the terrain below the formation, moving with the ground as it slides past.
-   Each mark has a home spot (world x, z) ahead of the camera; when the ground has carried it far enough
-   it fades and is pinned again at home, so it never pops. */
+   Each mark has a home: a point of the picture (across, down, as shares of the screen). It is pinned to the land
+   the camera sees there, so the marks are spread over the ground under the flight on any screen; when the ground
+   has carried it far enough it fades and is pinned again at home, so it never pops. */
 const MARKS: { label: string; at: [number, number] }[] = [
-  { label: "Operations", at: [-330, -880] },
-  { label: "Users and roles", at: [-60, -960] },
-  { label: "Data", at: [220, -900] },
-  { label: "Integrations", at: [420, -820] },
-  { label: "Reporting", at: [-460, -760] },
-  { label: "Payments", at: [330, -980] },
-  { label: "Compliance", at: [-200, -1000] },
-  { label: "Support", at: [80, -800] },
+  { label: "Operations", at: [0.16, 0.57] },
+  { label: "Users and roles", at: [0.44, 0.5] },
+  { label: "Data", at: [0.68, 0.6] },
+  { label: "Integrations", at: [0.86, 0.53] },
+  { label: "Reporting", at: [0.3, 0.64] },
+  { label: "Payments", at: [0.78, 0.47] },
+  { label: "Compliance", at: [0.1, 0.46] },
+  { label: "Support", at: [0.56, 0.67] },
 ];
+const markRay = new Raycaster();
+/** The land the camera sees at a point of the picture (shares of the screen): where that line of sight meets it. */
+function landAt(u: number, v: number) {
+  markRay.setFromCamera(new Vector2(u * 2 - 1, 1 - v * 2), stage.camera);
+  const o = markRay.ray.origin, d = markRay.ray.direction;
+  const under = (s: number) => o.y + d.y * s <= stage.groundAt(o.x + d.x * s, o.z + d.z * s);
+  let far = 60;
+  while (far < 4000 && !under(far)) far += 30;
+  let near = far - 30;
+  for (let n = 0; n < 6; n++) { const mid = (near + far) / 2; if (under(mid)) far = mid; else near = mid; }
+  return { x: o.x + d.x * far, z: o.z + d.z * far };
+}
 const marksEl = document.createElement("div");
 marksEl.id = "marks";
 marksEl.setAttribute("aria-hidden", "true");
 marksEl.innerHTML = MARKS.map((m, i) => `<div class="mark"><i></i><span class="mono">Field ${String(i + 1).padStart(2, "0")} · ${m.label}</span></div>`).join("");
 document.body.appendChild(marksEl);
 const markEls = Array.from(marksEl.children) as HTMLElement[];
-const markPins = MARKS.map(() => ({ x: 0, z: 0, set: false }));
+/** where each mark is pinned (terrain x and z), the terrain's offset when it was, and the metres it started with */
+const markPins = MARKS.map(() => ({ x: 0, z: 0, set: false, ox: 0, oz: 0, head: 0 }));
+/** each mark's label: how wide it is, and how much of it shows (it fades out while an aircraft passes over it) */
+const markLabel = MARKS.map(() => ({ w: 0, show: 1 }));
 const mv = new Vector3();
-const CALLOUT_ANCHORS: V3[] = [
-  [0, 0.6, -14.5], // nose
-  [-5.3, 0.9, -3], // left inlet spike
-  [5.3, 0.9, 9], // right nacelle
-  [-8.5, 0.4, 11], // left wing trailing edge
-];
+const CALLOUT_ANCHORS: V3[] = LEAD_CALLOUTS;
+
+/* ---------------- labels that find their own place ----------------
+   The tags on the aircraft, the names on the land and the two build panels move with the scene. Each has a few
+   places it may take around the thing it names; every frame it takes the first one that lies on no aircraft, on no
+   words and on no other label (placeLabels in src/frame.ts), and it fades out and in when it has to move. One
+   that fits nowhere is left out. */
+function labelSet(els: HTMLElement[]) {
+  const pick = els.map(() => -1), fade = els.map(() => 0);
+  let size: [number, number][] = [];
+  return {
+    /** (dev server only: what the last frame was laid out from, for tools/tests/browser) */
+    last: null as unknown,
+    measure: () => void (size = els.map((el) => [el.offsetWidth, el.offsetHeight])),
+    size: (i: number) => size[i] ?? [0, 0],
+    /** `cands[i]`: the top-left corners label i may take (none: it is not shown); `want[i]`: its opacity in place;
+     *  `sizes`: the labels' sizes this frame, when they are not the measured ones */
+    update(cands: [number, number][][], want: number[], obstacles: Box[], frame: Box, dt: number, onPlace?: (i: number, k: number) => void, sizes = size) {
+      const boxes = cands.map((list, i) => list.map(([x, y]) => ({ l: x, t: y, r: x + (sizes[i]?.[0] ?? 0), b: y + (sizes[i]?.[1] ?? 0) })));
+      const placed = (ks: number[]) => ks.filter((k) => k >= 0).length;
+      let next = placeLabels(boxes, obstacles, frame, pick);
+      // one is left out while the others hold their places: lay them all out afresh if that shows more of them
+      if (placed(next) < boxes.filter((b) => b.length).length) {
+        const fresh = placeLabels(boxes, obstacles, frame);
+        if (placed(fresh) > placed(next)) next = fresh;
+      }
+      if (import.meta.env.DEV) this.last = { boxes, obstacles, frame, next };
+      els.forEach((el, i) => {
+        if (next[i] !== pick[i] && pick[i] >= 0 && fade[i] > 0.02 && cands[i][pick[i]]) fade[i] = Math.max(0, fade[i] - dt * 9);
+        else {
+          if (next[i] !== pick[i]) fade[i] = 0;
+          pick[i] = next[i];
+          if (pick[i] >= 0) fade[i] = Math.min(1, fade[i] + dt * 7);
+        }
+        const at = pick[i] >= 0 ? cands[i][pick[i]] : undefined;
+        el.style.opacity = String(at ? want[i] * fade[i] : 0);
+        if (at) {
+          el.style.transform = `translate(${at[0]}px, ${at[1]}px)`;
+          onPlace?.(i, pick[i]);
+        }
+      });
+    },
+    hide: () => els.forEach((el, i) => { el.style.opacity = "0"; pick[i] = -1; fade[i] = 0; }),
+  };
+}
+const tagSet = labelSet(formationTags);
+const zoneSet = labelSet(zoneTags);
+const panelSet = labelSet(panels);
+if (import.meta.env.DEV) Object.assign(window, { __labels: { tags: tagSet, zones: zoneSet, panels: panelSet } });
 
 /* ---------------- menu ---------------- */
 const menuBtn = $("#menu-btn");
@@ -194,6 +267,70 @@ function measure() {
   });
 }
 
+/* ---------------- the screen: what is measured once per size ----------------
+   Where the words of each pinned frame sit, so the aircraft can be framed between them (src/frame.ts). */
+const HULLS = JETS.map((j) => j.boxes);
+let screen: Screen = { w: 1, h: 1, nav: 60 };
+/** where the lead goes in each frame that shows it alone */
+let solos: Record<string, Solo> = {};
+/** the specs: true when there is no room for a note on either side of the lead, and they show one at a time under it */
+let stacked = false;
+/** the place of the specs' notes when they are stacked */
+let slot: Box = { l: 0, t: 0, r: 0, b: 0 };
+/** the words of each pinned frame that labels and aircraft stay clear of, by chapter (and beat) */
+let words: Record<string, Box[]> = {};
+/** An element's box inside its pinned frame: the screen, while the frame is pinned. Laid-out boxes, so the small
+ *  slide a beat makes while it fades in does not count. */
+function boxOf(el: HTMLElement | null): Box | null {
+  if (!el || !el.offsetWidth) return null;
+  let l = 0, t = 0;
+  for (let e: HTMLElement | null = el; e && !e.classList.contains("sticky"); e = e.offsetParent as HTMLElement | null) { l += e.offsetLeft; t += e.offsetTop; }
+  return { l, t, r: l + el.offsetWidth, b: t + el.offsetHeight };
+}
+/** The flight log's box for a frame: bottom right on wide screens (phones show it on the opening frame only). */
+function logBox(key: string): Box | null {
+  const rows = TELEMETRY[key] ?? [];
+  if (isSmall() || !rows.length) return null;
+  const pad = clamp(innerWidth * 0.032, 20, 48);
+  const wide = Math.max(...rows.map((r) => r.t.length)) * 6.9 + 6, tall = rows.length * 19.5;
+  return { l: screen.w - pad - wide, t: screen.h - pad + 4 - tall, r: screen.w - pad, b: screen.h - pad + 4 };
+}
+function layout() {
+  screen = { w: stage.w, h: stage.h, nav: Math.round($("#nav").getBoundingClientRect().bottom), hero: boxOf($(".hero-copy"))?.b };
+  const pad = clamp(innerWidth * 0.032, 20, 48);
+  const ppm = (p: Pose) => screen.h / 2 / Math.tan((p.fov * Math.PI) / 360) / p.cam[1];
+  const both = (a: Box | null, b: Box | null) => [a, b].filter(Boolean) as Box[];
+
+  // the specs: a note either side of the lead where there is room for one, else one at a time under it
+  const specs = $("#specs .sticky");
+  const room = screen.w / 2 - HULLS[0][1][0] * ppm(SOLO.specs) - 40 - pad;
+  stacked = room < 210 || screen.h < 560;
+  specs.classList.toggle("stack", stacked);
+  specs.style.setProperty("--cw", `${Math.round(Math.min(300, Math.max(room, 120)))}px`);
+  calloutSize = callouts.map((c) => [c.offsetWidth, c.offsetHeight]);
+  const tallest = Math.max(...calloutSize.map((s) => s[1]));
+  const foot = boxOf($("#mission .caption"))?.b ?? screen.h - pad;
+  slot = { l: pad, t: foot - tallest, r: pad + callouts[0].offsetWidth, b: foot };
+  solos = { specs: soloPlace(screen, HULLS[0], ppm(SOLO.specs), stacked ? { caption: slot } : {}) };
+
+  words = {};
+  for (const id of ["mission", "network"]) $$(`#${id} .beat`).forEach((b, i) => {
+    const title = boxOf(b.querySelector<HTMLElement>(".big")), caption = boxOf(b.querySelector<HTMLElement>(".caption")), log = logBox(`${id}-${i}`);
+    words[`${id}-${i}`] = [title, caption, log].filter(Boolean) as Box[];
+    if (id === "mission" && SOLO[`mission-${i}`]) solos[`mission-${i}`] = soloPlace(screen, HULLS[0], ppm(SOLO[`mission-${i}`]), { title, caption, side: log });
+  });
+  words.formation = both(boxOf($("#formation .big")), boxOf($("#formation .statement")));
+
+  tagSet.measure();
+  panelSet.measure();
+  // the names on the land come in two sizes: with their members listed, and the name alone
+  zoneFull = zoneTags.map((el) => { el.classList.remove("brief"); return [el.offsetWidth, el.offsetHeight]; });
+  zoneBrief = zoneTags.map((el) => { el.classList.add("brief"); const s: [number, number] = [el.offsetWidth, el.offsetHeight]; el.classList.remove("brief"); return s; });
+  markEls.forEach((el, i) => (markLabel[i].w = (el.lastElementChild as HTMLElement).offsetWidth));
+}
+let zoneFull: [number, number][] = [], zoneBrief: [number, number][] = [], calloutSize: [number, number][] = [];
+const ftitle = $("#formation .big"), fstate = $("#formation .statement");
+
 /* ---------------- scroll ---------------- */
 // Light smoothing: the page answers the wheel at once and settles in a few frames.
 const lenis = new Lenis({ lerp: 0.14, smoothWheel: !reduced, wheelMultiplier: 1.2, touchMultiplier: 1.4 });
@@ -213,8 +350,11 @@ if (import.meta.env.DEV) {
 }
 
 const chapterName = $("#chapter-name");
+const nav = $("#nav");
 const fade = $("#fade");
+let grounded = false;
 let lastName = "";
+let lastNow = 0;
 
 function frame(now: number) {
   lenis.raf(now);
@@ -226,6 +366,9 @@ function frame(now: number) {
   let active = secs[0];
   for (const s of secs) if (s.top <= y + 2) active = s;
   const local = (s: Sec) => clamp((y - s.top) / Math.max(s.height - vh, 1));
+  // Past its end a pinned frame scrolls away while the next section comes up over the scene. The chapter's progress
+  // runs on through that stretch at the same pace (to height / (height - vh)), for a story that is keyed past 1.
+  const exitOf = (s: Sec) => clamp((y - (s.top + s.height - vh)) / vh) * (vh / Math.max(s.height - vh, 1));
 
   const story = STORY[active.id];
   const showStage = !!story;
@@ -234,31 +377,19 @@ function frame(now: number) {
   let t = 0;
   if (story) {
     t = local(active);
-    pose = sample(story, t, active.id);
-    // Tall screens: widen the lens on wide formation shots (not the single-jet top views, which already fit),
-    // and centre the hero formation under the headline instead of beside it.
-    const aspect = innerWidth / innerHeight;
-    if (aspect < 1.2) {
-      const beat = Math.min(4, Math.floor(t * 5));
-      const wide = active.id === "hero" || active.id === "formation" || active.id === "network" || (active.id === "mission" && beat !== 1 && beat !== 3);
-      if (wide) {
-        const h = Math.tan((pose.fov * Math.PI) / 360) * ((active.id === "mission" ? 1.5 : 1.05) / aspect);
-        pose = { ...pose, fov: Math.min(70, (Math.atan(h) * 360) / Math.PI) };
-      }
-      // the formation's break to both sides is wider than a phone: draw the wings in on tall screens
-      const sq = active.id === "formation" ? clamp((t - 0.5) / 0.4) : active.id === "mission" ? 1 - clamp(t / 0.06) : 0;
-      if (sq > 0) {
-        const k = 1 - 0.5 * sq * sq * (3 - 2 * sq);
-        pose = { ...pose, jets: pose.jets.map((j) => ({ ...j, p: [j.p[0] * k, j.p[1], j.p[2]] as [number, number, number] })) };
-      }
-      if (active.id === "hero") {
-        const d: [number, number, number] = [64, 0, -40];
-        pose = { ...pose, cam: [pose.cam[0] + d[0], pose.cam[1], pose.cam[2] + d[2]], look: [pose.look[0] + d[0], pose.look[1], pose.look[2] + d[2]] };
-      }
-    }
-    stage.apply(pose);
+    // The story's pose, then the shot of it for this screen: a wider lens on tall screens, the lead placed between
+    // the words where it is shown alone, the camera back far enough for every aircraft to be whole (src/frame.ts).
+    const solo = active.id === "mission" ? solos[t < 0.465 ? "mission-1" : "mission-3"] : solos.specs;
+    const shot = framePose(sample(story, t + exitOf(active), active.id), active.id, t, screen, HULLS, solo ?? null);
+    pose = shot.pose;
+    stage.apply(pose, shot.lens);
     stage.render();
   }
+  const dt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000));
+  lastNow = now;
+  // what labels stay clear of in this frame: every aircraft on stage, and the frame's own words while they show
+  const jetBoxes = pose ? stage.jetBoxes() : [];
+  const inFrame = safeFrame(screen);
 
   // ---- overlays per chapter ----
   const hero = secs.find((s) => s.id === "hero")!;
@@ -288,30 +419,43 @@ function frame(now: number) {
   if (mOn > 0.001) {
     const off = stage.terrain.offset;
     const cam = stage.camera.position;
+    // a mark is on the ground: it is left out while an aircraft flies over it, or the frame's words lie on it
+    const over = [...jetBoxes.flat(), ...(words["mission-0"] ?? [])];
     MARKS.forEach((m, i) => {
       const pin = markPins[i];
-      // world position = terrain spot minus the distance flown
-      let wx = pin.x - off.x, wz = pin.z - off.y;
-      if (!pin.set || Math.hypot(wx - m.at[0], wz - m.at[1]) > 460) {
-        // first pin: stagger each mark along its path so they never all fade together
-        const shift = pin.set ? 0 : 40 + ((i * 97) % 340);
-        pin.x = m.at[0] + off.x;
-        pin.z = m.at[1] + shift + off.y;
+      let travelled = pin.head + Math.hypot(off.x - pin.ox, off.y - pin.oz);
+      if (!pin.set || travelled > 460) {
+        // the first time, each mark counts as some way along its path, so they never all fade together
+        const land = landAt(m.at[0], m.at[1]);
+        pin.head = pin.set ? 0 : 40 + ((i * 97) % 300);
+        pin.x = land.x + off.x;
+        pin.z = land.z + off.y;
+        pin.ox = off.x;
+        pin.oz = off.y;
         pin.set = true;
-        wx = m.at[0];
-        wz = m.at[1] + shift;
+        travelled = pin.head;
       }
-      const travelled = Math.hypot(wx - m.at[0], wz - m.at[1]);
       const life = clamp(travelled / 40) * (1 - clamp((travelled - 380) / 80));
-      mv.set(wx, groundY(pin.x, pin.z), wz);
+      // world position = terrain spot minus the distance flown
+      mv.set(pin.x - off.x, groundY(pin.x, pin.z), pin.z - off.y);
       const dist = mv.distanceTo(cam);
       const sp = stage.projectWorld(mv);
       const el = markEls[i];
-      const on = !sp.behind && sp.x > -40 && sp.x < innerWidth + 40 && sp.y > 60 && sp.y < innerHeight - 40;
-      el.style.opacity = on ? String(life * clamp(Math.min(sp.x / 80, (innerWidth - sp.x) / 80))) : "0";
-      if (!on) return;
       const size = clamp(26000 / dist, 20, 64);
-      el.style.transform = `translate(${sp.x - size / 2}px, ${sp.y - size / 2}px)`;
+      const lab = markLabel[i];
+      // the square with its label above it; the label runs to the left where the right would cut it
+      const l = sp.x - size / 2, wide = Math.max(size, lab.w);
+      const flip = l + wide > screen.w - 12;
+      if (el.classList.contains("flip") !== flip) el.classList.toggle("flip", flip);
+      const box: Box = flip ? { l: l + size - wide, t: sp.y - size / 2 - 20, r: l + size, b: sp.y + size / 2 } : { l, t: sp.y - size / 2 - 20, r: l + wide, b: sp.y + size / 2 };
+      const clear = !over.some((o) => box.l < o.r + 6 && box.r + 6 > o.l && box.t < o.b + 6 && box.b + 6 > o.t);
+      lab.show = clamp(lab.show + (clear ? dt * 6 : -dt * 9));
+      // it fades before any side of the screen would cut it, and under the bar at the top
+      const edge = clamp(Math.min((box.l - 8) / 50, (screen.w - 8 - box.r) / 50, (box.t - screen.nav - 4) / 30, (screen.h - 12 - box.b) / 40));
+      const o = sp.behind ? 0 : life * lab.show * edge;
+      el.style.opacity = String(o);
+      if (o <= 0) return;
+      el.style.transform = `translate(${l}px, ${sp.y - size / 2}px)`;
       el.style.setProperty("--s", `${size}px`);
     });
   } else markPins.forEach((p) => (p.set = false));
@@ -319,17 +463,30 @@ function frame(now: number) {
   // ---- specs callouts ----
   let svg = "";
   if (active.id === "specs") {
-    const w = innerWidth;
-    const small = isSmall();
+    const w = screen.w;
+    const wing = jetBoxes[0]?.[1];
+    const log = logBox("specs");
     callouts.forEach((el, i) => {
-      const o = band(t, 0.2 + i * 0.1, 0.3 + i * 0.1, 0.86, 0.96);
       const a = stage.projectJet(0, CALLOUT_ANCHORS[i]);
+      if (stacked) {
+        // No room beside the aircraft: one note at a time in the slot under it, and its number on the airframe
+        // at the point it speaks of.
+        const s = 0.18 + i * 0.19;
+        const o = i < 3 ? band(t, s, s + 0.04, s + 0.15, s + 0.19) : band(t, s, s + 0.04, 0.9, 0.96);
+        const out = a.x < w / 2 - 4 ? -1 : 1;
+        el.style.opacity = String(o);
+        el.style.transform = `translate(${slot.l}px, ${slot.t}px)`;
+        svg += `<circle cx="${a.x}" cy="${a.y}" r="2.4" opacity="${(0.35 + 0.65 * o) * band(t, 0.16, 0.2, 0.9, 0.96)}"/>`;
+        if (o > 0.01) svg += `<circle class="ring" cx="${a.x}" cy="${a.y}" r="9" opacity="${o}"/><text x="${a.x + out * 16}" y="${a.y + 3.5}" text-anchor="${out < 0 ? "end" : "start"}" opacity="${o}">0${i + 1}</text>`;
+        return;
+      }
+      const o = band(t, 0.2 + i * 0.1, 0.3 + i * 0.1, 0.86, 0.96);
       const right = el.dataset.side === "right";
-      const cw = el.offsetWidth;
-      const x = right ? (small ? w - cw - 20 : w * 0.66) : small ? 20 : w * 0.09;
-      // keep the lower right label clear of the flight log
-      const maxY = right ? innerHeight - 300 : innerHeight - 170;
-      const yy = Math.min(a.y - 14, maxY);
+      const [cw, ch] = calloutSize[i] ?? [300, 100];
+      // beside the aircraft: never nearer than 40 px to its wing, never past the side of the screen
+      const x = right ? Math.max(w * 0.66, (wing?.r ?? w / 2) + 40) : Math.min(w * 0.09, (wing?.l ?? w / 2) - 40 - cw);
+      // the lower right note stays clear of the flight log, and none leaves the bottom of the screen
+      const yy = Math.min(a.y - 14, (right && log ? log.t - 16 : slot.b) - ch);
       el.style.opacity = String(o);
       el.style.transform = `translate(${x}px, ${yy}px)`;
       if (o > 0.01) {
@@ -345,24 +502,33 @@ function frame(now: number) {
   } else callouts.forEach((el) => (el.style.opacity = "0"));
   lines.innerHTML = svg;
 
-  // ---- formation tags ----
-  const formSec = active.id === "formation";
-  formationTags.forEach((el, i) => {
-    if (!formSec || !pose || (i > 0 && isSmall())) return void (el.style.opacity = "0");
-    // on a phone the lead's tag would sit under a wingman once the flight breaks, so it bows out first
-    const o = band(t, 0.3 + i * 0.05, 0.4 + i * 0.05, 0.9, 1) * (isSmall() ? 1 - clamp((t - 0.55) / 0.12) : 1);
-    const off: V3 = i === 0 ? [7, 0, -4] : [5, 0, 0];
-    const p = stage.projectJet(i, off);
-    el.style.opacity = String(o);
-    el.style.transform = `translate(${p.x}px, ${p.y - 10}px)`;
-  });
-  const fsec = $("#formation .sticky");
-  const ftitle = fsec.querySelector(".big") as HTMLElement;
-  const fstate = fsec.querySelector(".statement") as HTMLElement;
+  // ---- formation: title, statement, and a tag on each aircraft ----
   const ftt = active.id === "formation" ? t : y < secs.find((s) => s.id === "formation")!.top ? 0 : 1;
-  ftitle.style.opacity = String(band(ftt, 0.12, 0.26, 0.88, 0.98));
-  fstate.style.opacity = String(band(ftt, 0.32, 0.46, 0.88, 0.98));
+  const fo = [band(ftt, 0.12, 0.26, 0.88, 0.98), band(ftt, 0.32, 0.46, 0.88, 0.98)];
+  ftitle.style.opacity = String(fo[0]);
+  fstate.style.opacity = String(fo[1]);
   fstate.style.transform = `translateY(${(1 - band(ftt, 0.32, 0.46)) * 20}px)`;
+  if (active.id === "formation" && pose) {
+    const small = isSmall();
+    const want: number[] = [];
+    const cands = formationTags.map((_, i): [number, number][] => {
+      // on a phone only the lead is named, and its tag bows out before the flight breaks around it
+      want[i] = i > 0 && small ? 0 : band(t, 0.3 + i * 0.05, 0.4 + i * 0.05, 0.9, 1) * (small ? 1 - clamp((t - 0.55) / 0.12) : 1);
+      const parts = jetBoxes[i];
+      if (want[i] <= 0.01 || parts?.length !== 2) return [];
+      const [fore, wing] = parts;
+      const [tw, th] = tagSet.size(i);
+      const l = Math.min(fore.l, wing.l), r = Math.max(fore.r, wing.r), top = Math.min(fore.t, wing.t), bot = Math.max(fore.b, wing.b);
+      const cx = (l + r) / 2, cy = (top + bot) / 2, mid = (fore.t + fore.b) / 2 - th / 2;
+      // the lead: beside its nose; an escort: behind its tail, ahead of its nose, then at either wing tip
+      if (i === 0) return [[fore.r + 40, mid], [fore.l - 40 - tw, mid], [cx - tw / 2, top - th - 10], [cx - tw / 2, bot + 50]];
+      const outer: [number, number] = i % 2 ? [l - tw - 10, cy - th / 2] : [r + 10, cy - th / 2];
+      const inner: [number, number] = i % 2 ? [r + 10, cy - th / 2] : [l - tw - 10, cy - th / 2];
+      return [[cx - tw / 2, bot + (bot - top) * 0.3 + 6], [cx - tw / 2, top - th - 10], outer, inner];
+    });
+    const shown = (words.formation ?? []).filter((_, k) => fo[k] > 0.05);
+    tagSet.update(cands, want, [...jetBoxes.flat(), ...shown], inFrame, dt);
+  } else tagSet.hide();
 
   // ---- beats (mission, network) ----
   let beatName = "";
@@ -373,58 +539,69 @@ function frame(now: number) {
     const n = beats.length;
     beats.forEach((b, i) => {
       const a = i / n, e = (i + 1) / n;
-      const o = band(tt, a + 0.02, a + 0.06, e - 0.05, e - 0.01);
+      const o = band(tt, a + 0.02, a + 0.06, e - 0.05, e - 0.01) * (active === sec && pose ? pose.copy : 1);
       b.style.opacity = String(o);
       b.style.transform = `translateY(${(1 - clamp((tt - a - 0.02) / 0.04)) * 24}px)`;
-      if (active === sec && tt >= a && tt < e) {
+      // the last beat keeps the name to the end of its chapter, so the ticker never falls back to the chapter's own
+      if (active === sec && tt >= a && (tt < e || i === n - 1)) {
         beatName = BEAT_NAMES[id][i];
         setTelemetry(`${id}-${i}`);
       }
     });
   }
 
-  // ---- build panels (mission beat 2) ----
-  const missionSec = secs.find((s) => s.id === "mission")!;
-  const mt = active === missionSec ? t : -1;
-  const po = isSmall() ? 0 : band(mt, 0.43, 0.47, 0.56, 0.59);
-  panels.forEach((p, i) => {
-    p.style.opacity = String(po);
-    if (po > 0.01) {
-      const c = stage.projectJet(0, [0, 0, 0]);
-      const small = isSmall();
-      const x = i === 0 ? (small ? 16 : Math.max(24, c.x - 420)) : small ? innerWidth - 200 : Math.min(innerWidth - 260, c.x + 150);
-      const yy = i === 0 ? c.y + 60 : c.y - 210;
-      p.style.transform = `translate(${x}px, ${yy}px)`;
-    }
-  });
+  // ---- build panels (mission beat 2): beside the lead, on open sky and land ----
+  const po = active.id === "mission" && pose && !isSmall() ? band(t, 0.43, 0.47, 0.56, 0.59) : 0;
+  if (po > 0.01) {
+    const c = stage.projectJet(0, [0, 0, 0]);
+    // the lead's forebody reaches across the right of the frame: the file tree hangs under it, the build log
+    // stands over it
+    const nose = jetBoxes[0]?.[0] ?? { l: c.x, t: c.y - 40, r: c.x + 400, b: c.y + 60 };
+    const cands = panels.map((_, i): [number, number][] => {
+      const [pw, ph] = panelSet.size(i);
+      return i === 0
+        ? [[nose.l + 40, nose.b + 12], [nose.l + 170, nose.b + 12], [nose.l - pw - 20, nose.b + 30], [nose.l + 40, nose.t - 12 - ph]]
+        : [[Math.min(screen.w - pw - 40, c.x + 150), c.y - 210], [nose.l + 80, nose.t - 14 - ph], [nose.l + 220, nose.t - 14 - ph], [c.x - 80, c.y - 90 - ph]];
+    });
+    panelSet.update(cands, panels.map(() => po), [...jetBoxes.flat(), ...(words["mission-2"] ?? [])], inFrame, dt);
+  } else panelSet.hide();
 
-  // ---- network zone tags ----
-  // On a phone the zones sit close together on screen, so a tag that would cover one already placed is left out.
-  const netSec = active.id === "network";
-  const placed: [number, number, number, number][] = [];
-  const smallNet = isSmall();
-  zoneTags.forEach((el, i) => {
-    const z = ZONES[i];
-    if (!netSec || !pose) return void (el.style.opacity = "0");
-    const on = z.beat === 0 ? pose.zones0 : pose.zones1;
-    const p = stage.projectWorld(new Vector3(z.x + z.r * 0.6, stage.groundAt(z.x + z.r * 0.6, z.z - z.r * 0.9) + 4, z.z - z.r * 0.9));
-    let o = on * pose.grid * (1 - pose.fade);
-    if (smallNet && o > 0.01) {
-      const w = (tagSize[i] ||= el.offsetWidth), h = 22;
-      const box: [number, number, number, number] = [p.x, p.y, p.x + w, p.y + h];
-      const offScreen = box[0] < 4 || box[2] > innerWidth - 4;
-      if (offScreen || placed.some((b) => box[0] < b[2] + 6 && box[2] + 6 > b[0] && box[1] < b[3] + 4 && box[3] + 4 > b[1])) o = 0;
-      else placed.push(box);
-    }
-    el.style.opacity = String(o);
-    el.style.transform = `translate(${p.x}px, ${p.y}px)`;
-  });
+  // ---- network: a name on each region of the map ----
+  const zo = active.id === "network" && pose ? pose.grid * (1 - pose.fade) * pose.copy : 0;
+  if (pose && zo > 0.01) {
+    // once the industries are on the map too, the partners keep their names and drop their lists
+    const brief = pose.zones1 > 0.5;
+    const want: number[] = [], sizes: [number, number][] = [], nodes: Box[] = [];
+    const cands = zoneTags.map((el, i): [number, number][] => {
+      const z = ZONES[i];
+      const short = brief && z.kind !== "industry";
+      if (el.classList.contains("brief") !== short) el.classList.toggle("brief", short);
+      want[i] = (z.beat === 0 ? pose.zones0 : pose.zones1) * zo;
+      const [tw, th] = (sizes[i] = (short ? zoneBrief[i] : zoneFull[i]) ?? [0, 0]);
+      if (want[i] <= 0.01) return [];
+      const gy = stage.groundAt(z.x, z.z) + 4;
+      const c = stage.projectWorld(mv.set(z.x, gy, z.z)), e = stage.projectWorld(mv.set(z.x + z.r, gy, z.z)), n = stage.projectWorld(mv.set(z.x, gy, z.z - z.r));
+      const rx = Math.abs(e.x - c.x), ry = Math.abs(c.y - n.y);
+      // no name lies on the middle of a region, its own or another's
+      nodes.push({ l: c.x - rx * 0.3, t: c.y - ry * 0.3, r: c.x + rx * 0.3, b: c.y + ry * 0.3 });
+      const R: [number, number][] = [[c.x + rx * 0.6, c.y - ry * 0.9], [c.x + rx + 6, c.y - th / 2], [c.x + rx * 0.6, c.y + ry * 0.9 - th]];
+      const L: [number, number][] = [[c.x - rx * 0.6 - tw, c.y - ry * 0.9], [c.x - rx - 6 - tw, c.y - th / 2], [c.x - rx * 0.6 - tw, c.y + ry * 0.9 - th]];
+      const up = c.y - ry - 6 - th, down = c.y + ry + 6;
+      const mid: [number, number][] = [[c.x - tw / 2, up], [c.x - tw / 2, down]];
+      // (where the map is crowded: over or under the region but off to one side, or a row further out)
+      const far: [number, number][] = [[c.x - rx * 0.3, up], [c.x + rx * 0.3 - tw, up], [c.x - rx * 0.3, down], [c.x + rx * 0.3 - tw, down], [c.x - tw / 2, up - th - 6], [c.x - tw / 2, down + th + 6]];
+      // a region left of the middle is named on its left, one on the right on its right: the names open outward
+      return z.x < 0 ? [...L, ...mid, ...R, ...far] : [...R, ...mid, ...L, ...far];
+    });
+    const beat = words[t < 0.5 ? "network-0" : "network-1"] ?? [];
+    zoneSet.update(cands, want, [...jetBoxes.flat(), ...beat, ...nodes], inFrame, dt, undefined, sizes);
+  } else zoneSet.hide();
 
   // ---- telemetry for non-beat chapters ----
   if (["hero", "specs"].includes(active.id)) setTelemetry(active.id);
   else if (!["mission", "network"].includes(active.id)) setTelemetry("");
   // on a phone the flight log shares the bottom edge with the story captions, so it shows only on the opening frame
-  tele.style.opacity = isSmall() ? (active.id === "hero" ? "1" : "0") : active.id === "specs" ? String(band(t, 0.22, 0.32, 0.86, 0.96)) : "1";
+  tele.style.opacity = isSmall() ? (active.id === "hero" ? "1" : "0") : active.id === "specs" ? String(band(t, 0.22, 0.32, 0.86, 0.96)) : String(pose ? pose.copy : 1);
 
   // ---- nav ticker ----
   const name = beatName || active.name;
@@ -432,6 +609,11 @@ function frame(now: number) {
     lastName = name;
     chapterName.textContent = name;
   }
+  // The words of a flowing section pass under the bar as one scrolls. While such a section lies under it the bar
+  // stands on the page's own ground, so they go under it and never through its words (over the story the bar is
+  // clear and the scene shows through; the last screen has nothing that passes).
+  const under = secs.some((s) => !s.sticky && s.id !== "footer" && s.top <= y + screen.nav && s.top + s.height > y + screen.nav);
+  if (under !== grounded) nav.classList.toggle("grounded", (grounded = under));
 
   // ---- globe ----
   const reach = secs.find((s) => s.id === "reach")!;
@@ -440,32 +622,20 @@ function frame(now: number) {
   requestAnimationFrame(frame);
 }
 
-/* ---------------- stills for cards, CTA, footer ---------------- */
+/* ---------------- the still for the footer ---------------- */
+// (the ecosystem cards carry their own pictures now, so nothing else is rendered while the page boots)
 async function makeStills() {
-  const D = Math.PI / 180;
   const base = sample(STORY.formation, 1);
   const lead = sample(STORY.specs, 0.6);
   const S = (o: Partial<Pose>): Pose => ({ ...base, rings: 0, rays: 0, fade: 0, grid: 0, scan: 0, life: 0, ...o });
-  const poses: Pose[] = [
-    S({ cam: [34, 52, 120], look: [-12, -4, 4], up: [0, 1, 0], fov: 30, jets: formation(0, 1), burn: 1, cloud: 1 }),
-    S({ ...lead, cam: [46, 3, -4], look: [0, 0, 1], up: [0, 1, 0], fov: 30, burn: 0.8, cloud: 0.8, rings: 0, rays: 0, life: 0 }),
-    S({ cam: [44, 16, -6], look: [24, 0, 12], up: [0, 1, 0], fov: 28, jets: formation(0, 1), burn: 0.9, cloud: 0.9 }),
-    S({ cam: [0, -5, -78], look: [0, 1, 12], up: [0, 1, 0], fov: 30, jets: formation(0, 1), burn: 0.6, cloud: 0 }),
-    S({ cam: [-80, 26, 62], look: [-46, 0, 22], up: [0, 1, 0], fov: 26, jets: formation(0, 1, [0, 0, 0], 4 * D, 24 * D), burn: 1, cloud: 0.9 }),
-    S({ ...lead, cam: [0, 66, 0.01], look: [0, 0, 0], up: [0, 0, -1], blueprint: 1, burn: 0.4, cloud: 0.3, life: 0 }),
-  ];
-  const imgs = $$<HTMLImageElement>("img[data-card]");
-  for (let i = 0; i < poses.length; i++) {
-    const wide = i === 0 && !isSmall();
-    imgs[i].src = await stage.still(poses[i], wide ? 1600 : 900, wide ? 920 : 920);
-  }
-  $<HTMLImageElement>("#cta-img").src = await stage.still(S({ ...lead, cam: [24, 9, -34], look: [0, 0, -3], up: [0, 1, 0], fov: 32, burn: 0.7, cloud: 0.8, life: 0 }), 1400, 1050);
-  $<HTMLImageElement>("#footer-img").src = await stage.still(S({ ...lead, cam: [0, 60, 0.01], look: [0, 0, 0], up: [0, 0, -1], burn: 0.9, cloud: 0, life: 0 }), 1400, 1400, true);
+  // the lead from straight above, whole: 27 m across and 45 m from ahead of its nose to the end of its flames
+  $<HTMLImageElement>("#footer-img").src = await stage.still(S({ ...lead, cam: [0, 84, 4.51], look: [0, 0, 4.5], up: [0, 0, -1], burn: 0.9, cloud: 0, life: 0, solo: 0, fit: 0 }), 900, 1500, true);
 }
 
 /* ---------------- go ---------------- */
 async function start() {
   measure();
+  layout();
   // A phone fires resize whenever its address bar slides in or out. Only a real change of the stage's box (a turn
   // of the phone, a new window size) re-lays the page; the bar alone changes nothing, so the flight never jumps.
   let lastW = innerWidth;
@@ -475,7 +645,12 @@ async function start() {
     lastW = innerWidth;
     globe.resize();
     measure();
+    layout();
   });
+  // The page grows after the first measure (the fonts arrive, the bench wraps its names anew): every section's
+  // place is measured again whenever the page's height changes, or the bar at the top would name the wrong one.
+  new ResizeObserver(() => { measure(); layout(); }).observe($("main"));
+  document.fonts.ready.then(() => { measure(); layout(); });
   const tm = performance.now();
   await stage.load((p) => bootBar.style.setProperty("--p", String(p)));
   if (import.meta.env.DEV) console.log("[boot] load ms", Math.round(performance.now() - tm));
